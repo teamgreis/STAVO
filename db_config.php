@@ -846,10 +846,53 @@ function stavoInvalidateUserSessions(PDO $db, string $username): void
     $stmt->execute([':username' => strtolower(trim($username))]);
 }
 
+function stavoImageProcessingCapabilities(): array
+{
+    $gdAvailable = extension_loaded('gd')
+        && function_exists('imagecreatefromstring')
+        && function_exists('imagetypes');
+    if (!$gdAvailable) {
+        return ['gd' => false, 'jpeg' => false, 'png' => false, 'webp' => false];
+    }
+
+    $supportedTypes = imagetypes();
+    return [
+        'gd' => true,
+        'jpeg' => function_exists('imagecreatefromjpeg')
+            && function_exists('imagejpeg')
+            && defined('IMG_JPG')
+            && ($supportedTypes & IMG_JPG) !== 0,
+        'png' => function_exists('imagecreatefrompng')
+            && function_exists('imagepng')
+            && defined('IMG_PNG')
+            && ($supportedTypes & IMG_PNG) !== 0,
+        'webp' => function_exists('imagecreatefromwebp')
+            && function_exists('imagewebp')
+            && defined('IMG_WEBP')
+            && ($supportedTypes & IMG_WEBP) !== 0,
+    ];
+}
+
 function stavoReencodeUploadedPhoto(string $tmpName, string $mime): array
 {
-    if (!is_file($tmpName) || !function_exists('imagecreatefromstring')) {
-        throw new RuntimeException('Die Server-Bildverarbeitung ist nicht verfügbar.');
+    if (!is_file($tmpName) || !is_readable($tmpName)) {
+        throw new RuntimeException('Die hochgeladene Bilddatei kann nicht gelesen werden.');
+    }
+
+    $capabilities = stavoImageProcessingCapabilities();
+    if (!$capabilities['gd']) {
+        throw new RuntimeException(
+            'PHP-GD fehlt. Installiere die GD-Erweiterung für die verwendete PHP-FPM-Version mit JPEG- und PNG-Unterstützung und starte PHP-FPM neu.'
+        );
+    }
+    if (!in_array($mime, ['image/jpeg', 'image/png', 'image/webp'], true)) {
+        throw new InvalidArgumentException('Es werden nur JPEG-, PNG- und WebP-Bilder verarbeitet.');
+    }
+    if ($mime === 'image/jpeg' && !$capabilities['jpeg']) {
+        throw new RuntimeException('PHP-GD wurde ohne JPEG-Unterstützung installiert.');
+    }
+    if ($mime === 'image/png' && !$capabilities['png']) {
+        throw new RuntimeException('PHP-GD wurde ohne PNG-Unterstützung installiert.');
     }
     $sourceData = file_get_contents($tmpName);
     $source = is_string($sourceData) ? @imagecreatefromstring($sourceData) : false;
@@ -894,6 +937,10 @@ function stavoReencodeUploadedPhoto(string $tmpName, string $mime): array
         $ok = imagewebp($source, null, 82);
         $outputMime = 'image/webp';
     } else {
+        if (!$capabilities['jpeg']) {
+            imagedestroy($source);
+            throw new RuntimeException('PHP-GD benötigt JPEG-Unterstützung, um dieses Bild auszugeben.');
+        }
         $background = imagecreatetruecolor($width, $height);
         imagefill($background, 0, 0, imagecolorallocate($background, 255, 255, 255));
         imagecopy($background, $source, 0, 0, 0, 0, $width, $height);
@@ -1221,6 +1268,158 @@ function stavoGetDataFingerprint(PDO $db): string
 
     return hash_final($hash);
     */
+}
+
+function stavoIsPublicDisplaySyncRequest(string $scope): bool
+{
+    return $scope === 'display';
+}
+
+function stavoSyncScopeAllowed(bool $authenticated, string $scope, string $method = 'GET'): bool
+{
+    return $authenticated || ($method === 'GET' && stavoIsPublicDisplaySyncRequest($scope));
+}
+
+function stavoGetPublicDisplayFingerprint(PDO $db): string
+{
+    $metaStmt = $db->query(
+        "SELECT `meta_key`, `meta_value`
+         FROM `stavo_meta`
+         WHERE `meta_key` IN ('settings', 'display_config', 'announcement')
+         ORDER BY `meta_key`"
+    );
+    $meta = [];
+    foreach ($metaStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+        $decoded = json_decode((string) $row['meta_value'], true);
+        $meta[(string) $row['meta_key']] = is_array($decoded) ? $decoded : [];
+    }
+
+    $settings = array_merge([
+        'site_title' => 'STAVO',
+        'school_line' => 'Schulname im Team-Studio eintragen',
+        'accent_primary' => '#7254c6',
+        'accent_secondary' => '#4f397f',
+        'logo_mode' => 'own',
+        'own_logo_path' => 'assets/STAVO Logo.png',
+        'own_logo_label' => 'STAVO',
+        'school_logo_path' => '',
+        'school_logo_label' => 'Schule',
+        'school_timezone' => 'Europe/Berlin',
+        'school_locale' => 'de-DE',
+    ], $meta['settings'] ?? []);
+    $publicSettingKeys = [
+        'site_title',
+        'school_line',
+        'accent_primary',
+        'accent_secondary',
+        'logo_mode',
+        'own_logo_path',
+        'own_logo_label',
+        'school_logo_path',
+        'school_logo_label',
+        'school_timezone',
+        'school_locale',
+    ];
+    $publicSettings = array_intersect_key($settings, array_flip($publicSettingKeys));
+
+    $displayConfig = array_merge([
+        'layout' => 'split',
+        'audience' => 'all',
+        'auto_rotate' => true,
+        'ticker_enabled' => true,
+        'ticker_speed' => 24,
+    ], $meta['display_config'] ?? []);
+    $publicDisplayConfig = [
+        'layout' => in_array(strtolower((string) $displayConfig['layout']), ['split', 'grid'], true)
+            ? strtolower((string) $displayConfig['layout'])
+            : 'split',
+        'audience' => in_array(strtolower((string) $displayConfig['audience']), ['all', 'public', 'teachers'], true)
+            ? strtolower((string) $displayConfig['audience'])
+            : 'all',
+        'auto_rotate' => !empty($displayConfig['auto_rotate']),
+        'ticker_enabled' => !empty($displayConfig['ticker_enabled']),
+        'ticker_speed' => max(6, min(120, (int) $displayConfig['ticker_speed'])),
+    ];
+
+    $announcementData = $meta['announcement'] ?? [];
+    $announcements = [];
+    if (isset($announcementData['announcements']) && is_array($announcementData['announcements'])) {
+        foreach ($announcementData['announcements'] as $announcement) {
+            if (is_array($announcement)) {
+                $announcements[] = array_merge([
+                    'enabled' => false,
+                    'level' => 'info',
+                    'title' => '',
+                    'text' => '',
+                ], $announcement);
+            }
+        }
+    }
+    if ($announcements === []) {
+        $announcements[] = array_merge([
+            'enabled' => false,
+            'level' => 'info',
+            'title' => '',
+            'text' => '',
+        ], $announcementData);
+    }
+    $publicAnnouncements = [];
+    foreach ($announcements as $announcement) {
+        $title = trim((string) ($announcement['title'] ?? ''));
+        $text = preg_replace('/\s+/', ' ', trim((string) ($announcement['text'] ?? ''))) ?? '';
+        if (!empty($announcement['enabled']) && ($title !== '' || $text !== '')) {
+            $level = in_array((string) ($announcement['level'] ?? 'info'), ['info', 'warning', 'urgent'], true)
+                ? (string) $announcement['level']
+                : 'info';
+            $publicAnnouncements[] = ['level' => $level, 'title' => $title, 'text' => $text];
+        }
+    }
+
+    $slides = $db->query(
+        "SELECT `id`, `sort_order`, `title`, `badge`, `body`, `image_url`, `duration_sec`, `audience`
+         FROM `stavo_slides`
+         WHERE `visible` = 1 AND `audience` IN ('both', 'public')
+         ORDER BY `sort_order` ASC, `id` ASC"
+    )->fetchAll(PDO::FETCH_ASSOC);
+    $eventsStmt = $db->prepare(
+        "SELECT `title`, `event_date`, `start_time`, `end_time`, `location`, `category`
+         FROM `stavo_events`
+         WHERE `event_date` >= :today
+         ORDER BY `event_date` ASC, `start_time` ASC
+         LIMIT 6"
+    );
+    $today = date('Y-m-d');
+    $eventsStmt->execute([':today' => $today]);
+    $events = $eventsStmt->fetchAll(PDO::FETCH_ASSOC);
+    $emergencyAlerts = $db->query(
+        "SELECT i.`id`, i.`title`, i.`severity`, i.`affected_area`, i.`summary`,
+                (
+                    SELECT u.`message`
+                    FROM `stavo_emergency_updates` u
+                    WHERE u.`incident_id` = i.`id`
+                    ORDER BY u.`created_at` DESC, u.`id` DESC
+                    LIMIT 1
+                ) AS `latest_message`
+         FROM `stavo_emergency_incidents` i
+         WHERE i.`status` = 'active' AND i.`severity` IN ('warning', 'critical')
+         ORDER BY CASE i.`severity` WHEN 'critical' THEN 0 ELSE 1 END, i.`updated_at` DESC, i.`id` ASC"
+    )->fetchAll(PDO::FETCH_ASSOC);
+
+    $payload = json_encode([
+        'app_version' => STAVO_APP_VERSION,
+        'schema_version' => stavoGetSchemaVersion($db),
+        'today' => $today,
+        'settings' => $publicSettings,
+        'display_config' => $publicDisplayConfig,
+        'announcements' => $publicAnnouncements,
+        'slides' => $slides,
+        'events' => $events,
+        'emergency_alerts' => $emergencyAlerts,
+    ], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+    if (!is_string($payload)) {
+        throw new RuntimeException('Monitor-Board-Sync-Fingerprint konnte nicht erstellt werden.');
+    }
+    return hash('sha256', $payload);
 }
 
 function stavoRenderAutoSyncScript(string $pollUrl = 'api_sync.php', int $intervalMs = 15000, bool $autoReload = true): string
@@ -3404,6 +3603,16 @@ function ensureStavoSchema(): void
     stavoApplySchoolTimezone($db);
 }
 
+function stavoIsSetupEntryPoint(string $scriptName): bool
+{
+    return in_array(basename($scriptName), ['index.php', 'admin.php'], true);
+}
+
+function stavoRedirectToSetupEntryPoint(): void
+{
+    header('Location: index.php', true, 303);
+}
+
 function ensureStavoConfiguredOrRenderSetup(): bool
 {
     stavoSendSecurityHeaders();
@@ -3419,6 +3628,10 @@ function ensureStavoConfiguredOrRenderSetup(): bool
 
     $setupAction = ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST'
         && ($_POST['setup_action'] ?? '') === 'init_stavo';
+    if ($setupAction && !stavoIsSetupEntryPoint((string) ($_SERVER['SCRIPT_NAME'] ?? ''))) {
+        stavoRedirectToSetupEntryPoint();
+        return false;
+    }
     $bootstrapDb = null;
     if ($setupAction) {
         stavoStartSession();
@@ -3615,8 +3828,13 @@ function ensureStavoConfiguredOrRenderSetup(): bool
             );
             return false;
         }
-        if (basename((string) ($_SERVER['SCRIPT_NAME'] ?? '')) === 'api_sync.php') {
+        $scriptName = (string) ($_SERVER['SCRIPT_NAME'] ?? '');
+        if (basename($scriptName) === 'api_sync.php') {
             http_response_code(503);
+            return false;
+        }
+        if (!stavoIsSetupEntryPoint($scriptName)) {
+            stavoRedirectToSetupEntryPoint();
             return false;
         }
         renderStavoSetupPage([], '127.0.0.1', 'stavo', 'stavo', 'admin');
@@ -3629,8 +3847,13 @@ function ensureStavoConfiguredOrRenderSetup(): bool
         $userCount = (int) $db->query("SELECT COUNT(*) FROM `stavo_users`")->fetchColumn();
         if ($userCount === 0) {
             stavoStartSession();
-            if (basename((string) ($_SERVER['SCRIPT_NAME'] ?? '')) === 'api_sync.php') {
+            $scriptName = (string) ($_SERVER['SCRIPT_NAME'] ?? '');
+            if (basename($scriptName) === 'api_sync.php') {
                 http_response_code(503);
+                return false;
+            }
+            if (!stavoIsSetupEntryPoint($scriptName)) {
+                stavoRedirectToSetupEntryPoint();
                 return false;
             }
             $regionStmt = $db->prepare("SELECT `meta_value` FROM `stavo_meta` WHERE `meta_key` = 'settings' LIMIT 1");
@@ -3770,6 +3993,9 @@ function renderStavoSetupPage(
 ): void {
     stavoStartSession();
     http_response_code(200);
+    header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+    header('Pragma: no-cache');
+    header('Expires: 0');
     $esc = static fn(string $v): string => htmlspecialchars($v, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
     if (!array_key_exists($schoolCountry, stavoCountryOptions())) {
         $schoolCountry = 'DE';

@@ -10,6 +10,25 @@ function expectRuntimeReliability(bool $condition, string $message): void
     }
 }
 
+expectRuntimeReliability(
+    stavoSyncScopeAllowed(false, 'display')
+    && !stavoSyncScopeAllowed(false, '')
+    && !stavoSyncScopeAllowed(false, 'public')
+    && !stavoSyncScopeAllowed(false, 'display', 'POST')
+    && stavoSyncScopeAllowed(true, ''),
+    'Unauthentifizierter Sync darf ausschließlich den ausdrücklich begrenzten Monitorbereich abrufen.'
+);
+$displaySource = file_get_contents(dirname(__DIR__) . '/display.php');
+$apiSyncSource = file_get_contents(dirname(__DIR__) . '/api_sync.php');
+expectRuntimeReliability(
+    is_string($displaySource)
+    && is_string($apiSyncSource)
+    && str_contains($displaySource, "stavoRenderAutoSyncScript('api_sync.php?scope=display'")
+    && str_contains($apiSyncSource, 'stavoSyncScopeAllowed($authenticated, $scope, $method)')
+    && str_contains($apiSyncSource, 'stavoGetPublicDisplayFingerprint($db)'),
+    'Das öffentliche Monitor-Board muss den eingeschränkten anonymen Sync-Endpunkt verwenden.'
+);
+
 $logPath = tempnam(sys_get_temp_dir(), 'stavo-runtime-test-');
 if (!is_string($logPath)) {
     throw new RuntimeException('Runtime-Testlog konnte nicht erstellt werden.');

@@ -6,10 +6,13 @@ stavoSendSecurityHeaders();
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
 
-function stavoHealthRespond(int $status, string $state): never
+function stavoHealthRespond(int $status, string $state, array $checks = []): never
 {
     http_response_code($status);
-    echo json_encode(['status' => $state], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+    echo json_encode(
+        ['status' => $state] + $checks,
+        JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR
+    );
     exit;
 }
 
@@ -39,7 +42,9 @@ try {
     if ($systemState->fetchColumn() !== '1') {
         stavoHealthRespond(503, 'system_stopped');
     }
-    stavoHealthRespond(200, 'ok');
+    stavoHealthRespond(200, 'ok', [
+        'image_processing' => stavoImageProcessingCapabilities(),
+    ]);
 } catch (Throwable $exception) {
     $diagnostic = preg_replace('/[\r\n]+/', ' ', $exception->getMessage()) ?? '';
     error_log('STAVO healthcheck failed [' . get_class($exception) . ']: ' . substr($diagnostic, 0, 1000));

@@ -888,6 +888,6 @@ foreach ($slides as $sl) {
   scheduleNext();
 })();
 </script>
-<?= stavoRenderAutoSyncScript('api_sync.php', 60000, true) ?>
+<?= stavoRenderAutoSyncScript('api_sync.php?scope=display', 60000, true) ?>
 </body>
 </html>

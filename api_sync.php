@@ -24,7 +24,9 @@ try {
             break;
         }
     }
-    if (!$authenticated) {
+    $scope = is_string($_GET['scope'] ?? null) ? $_GET['scope'] : '';
+    $method = is_string($_SERVER['REQUEST_METHOD'] ?? null) ? $_SERVER['REQUEST_METHOD'] : '';
+    if (!stavoSyncScopeAllowed($authenticated, $scope, $method)) {
         http_response_code(403);
         echo json_encode([
             'ok' => false,
@@ -35,21 +37,24 @@ try {
     }
     $appVer = stavoSyncAppVersion($db, STAVO_APP_VERSION);
     $schemaVer = stavoGetSchemaVersion($db);
-    $fingerprint = stavoGetDataFingerprint($db);
-
-    $dispStmt = $db->prepare("SELECT `meta_value` FROM `stavo_meta` WHERE `meta_key` = 'display_config' LIMIT 1");
-    $dispStmt->execute();
-    $rawDisp = $dispStmt->fetchColumn();
-    $displayConfig = is_string($rawDisp) && $rawDisp !== '' ? json_decode($rawDisp, true) : [];
-
-    echo json_encode([
+    $fingerprint = $authenticated
+        ? stavoGetDataFingerprint($db)
+        : stavoGetPublicDisplayFingerprint($db);
+    $response = [
         'ok' => true,
         'app_version' => $appVer,
         'schema_version' => $schemaVer,
         'fingerprint' => $fingerprint,
         'server_time' => date('c'),
-        'display_config' => is_array($displayConfig) ? $displayConfig : [],
-    ], JSON_UNESCAPED_UNICODE);
+    ];
+    if ($authenticated) {
+        $dispStmt = $db->prepare("SELECT `meta_value` FROM `stavo_meta` WHERE `meta_key` = 'display_config' LIMIT 1");
+        $dispStmt->execute();
+        $rawDisp = $dispStmt->fetchColumn();
+        $displayConfig = is_string($rawDisp) && $rawDisp !== '' ? json_decode($rawDisp, true) : [];
+        $response['display_config'] = is_array($displayConfig) ? $displayConfig : [];
+    }
+    echo json_encode($response, JSON_UNESCAPED_UNICODE);
 } catch (Throwable $e) {
     $incidentId = bin2hex(random_bytes(6));
     $diagnostic = preg_replace('/[\r\n]+/', ' ', $e->getMessage()) ?? '';

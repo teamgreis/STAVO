@@ -11,6 +11,13 @@ function expectOnboarding(bool $condition, string $message): void
 }
 
 expectOnboarding(STAVO_LATEST_SCHEMA_VERSION >= 29, 'Onboarding-Migration muss im aktuellen Schema enthalten sein.');
+expectOnboarding(
+    stavoIsSetupEntryPoint('/index.php')
+    && stavoIsSetupEntryPoint('/admin.php')
+    && !stavoIsSetupEntryPoint('/stavo_hub.php')
+    && !stavoIsSetupEntryPoint('/api_sync.php'),
+    'Die Ersteinrichtung darf nur über Startseite oder Admin-Anmeldung angezeigt werden.'
+);
 expectOnboarding(stavoOnboardingStepAfter(0, 'next', 5) === 1, 'Einführung muss genau einen Schritt weitergehen.');
 expectOnboarding(stavoOnboardingStepAfter(1, 'back', 5) === 0, 'Einführung muss einen Schritt zurückgehen können.');
 expectOnboarding(stavoOnboardingStepAfter(0, 'back', 5) === null, 'Einführung darf nicht vor den ersten Schritt zurückspringen.');

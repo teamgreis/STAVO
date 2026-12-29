@@ -213,4 +213,31 @@ expectDatabaseBootstrap(
 );
 $db->prepare("DELETE FROM `stavo_hub_files` WHERE `id` = :id")->execute([':id' => $testFileId]);
 
+$initialPublicDisplayFingerprint = stavoGetPublicDisplayFingerprint($db);
+$privateSlideId = 'bootstrap_private_' . bin2hex(random_bytes(5));
+$insertPrivateSlide = $db->prepare(
+    "INSERT INTO `stavo_slides`
+     (`id`, `sort_order`, `title`, `badge`, `body`, `image_url`, `duration_sec`, `audience`, `visible`)
+     VALUES (:id, 999, 'Private test slide', 'Test', 'No public content', '', 12, 'teachers', 1)"
+);
+$insertPrivateSlide->execute([':id' => $privateSlideId]);
+expectDatabaseBootstrap(
+    stavoGetPublicDisplayFingerprint($db) === $initialPublicDisplayFingerprint,
+    'Private Monitor-Board-Folien dürfen den anonymen Sync-Fingerprint nicht beeinflussen.'
+);
+$db->prepare("DELETE FROM `stavo_slides` WHERE `id` = :id")->execute([':id' => $privateSlideId]);
+
+$publicSlideId = 'bootstrap_public_' . bin2hex(random_bytes(5));
+$insertPublicSlide = $db->prepare(
+    "INSERT INTO `stavo_slides`
+     (`id`, `sort_order`, `title`, `badge`, `body`, `image_url`, `duration_sec`, `audience`, `visible`)
+     VALUES (:id, 999, 'Public test slide', 'Test', 'Public content', '', 12, 'public', 1)"
+);
+$insertPublicSlide->execute([':id' => $publicSlideId]);
+expectDatabaseBootstrap(
+    stavoGetPublicDisplayFingerprint($db) !== $initialPublicDisplayFingerprint,
+    'Öffentliche Monitor-Board-Änderungen müssen den anonymen Sync-Fingerprint ändern.'
+);
+$db->prepare("DELETE FROM `stavo_slides` WHERE `id` = :id")->execute([':id' => $publicSlideId]);
+
 echo "Database bootstrap checks passed.\n";

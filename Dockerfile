@@ -9,6 +9,7 @@ RUN apt-get update \
         libwebp-dev \
     && docker-php-ext-configure gd --with-freetype --with-jpeg --with-webp \
     && docker-php-ext-install -j"$(nproc)" gd mbstring pdo_mysql \
+    && php -r 'if (!extension_loaded("gd") || !function_exists("imagecreatefromstring") || !function_exists("imagecreatefromjpeg") || !function_exists("imagejpeg") || !function_exists("imagecreatefrompng") || !function_exists("imagepng") || !defined("IMG_JPG") || !defined("IMG_PNG") || (imagetypes() & IMG_JPG) === 0 || (imagetypes() & IMG_PNG) === 0) { fwrite(STDERR, "GD must support JPEG and PNG images\n"); exit(1); }' \
     && rm -rf /var/lib/apt/lists/*
 
 COPY docker/apache-stavo.conf /etc/apache2/conf-available/stavo.conf

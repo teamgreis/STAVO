@@ -59,5 +59,7 @@ jobs:
         run: php tests/school_region_test.php
       - name: Check PWA shell
         run: php tests/pwa_test.php
+      - name: Check image processing codecs
+        run: php tests/image_processing_test.php
       - name: Check CSP-compatible interactions
         run: node tests/security_ui_test.js
