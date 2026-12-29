@@ -107,7 +107,7 @@ header('X-Content-Type-Options: nosniff');
         <dt>Ausgestellt am</dt><dd><?= htmlspecialchars((string) $record['issue_date'], ENT_QUOTES, 'UTF-8') ?></dd>
       <?php endif; ?>
       <dt>Verifikations-ID</dt><dd><?= htmlspecialchars($code, ENT_QUOTES, 'UTF-8') ?></dd>
-      <?php if ($recordType === 'card'): ?><dt>Neuer Code wurde erstellt um</dt><dd><?= htmlspecialchars($hourlyCodeExpiresAt, ENT_QUOTES, 'UTF-8') ?> Uhr</dd><?php endif; ?>
+      <?php if ($recordType === 'card'): ?><dt>Neuer Code wird erstellt um</dt><dd><?= htmlspecialchars($hourlyCodeExpiresAt, ENT_QUOTES, 'UTF-8') ?> Uhr</dd><?php endif; ?>
     </dl>
   <?php endif; ?>
   <p style="margin-top:24px;color:#65596b;font-size:.86rem;">Die Bestätigung erfolgt durch Abgleich mit dem aktuellen STAVO-Serverdatensatz. Ein kopiertes Bildzeichen allein bestätigt keine Echtheit.</p>

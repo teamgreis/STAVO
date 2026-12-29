@@ -203,7 +203,7 @@ header('X-Content-Type-Options: nosniff');
       </div>
     </div>
     <div class="verification-row">
-      <div class="verification">Verifikations-ID: <strong><?= htmlspecialchars($token, ENT_QUOTES, 'UTF-8') ?></strong><br>Dieser Code rotierte um <?= htmlspecialchars($tokenExpiresAt, ENT_QUOTES, 'UTF-8') ?> Uhr.<br>Echtheit und aktuellen Status online prüfen: <a href="<?= htmlspecialchars($verifyUrl, ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars($verifyUrl, ENT_QUOTES, 'UTF-8') ?></a></div>
+      <div class="verification">Verifikations-ID: <strong><?= htmlspecialchars($token, ENT_QUOTES, 'UTF-8') ?></strong><br>Dieser Code wird erneuert um <?= htmlspecialchars($tokenExpiresAt, ENT_QUOTES, 'UTF-8') ?> Uhr.<br>Echtheit und aktuellen Status online prüfen: <a href="<?= htmlspecialchars($verifyUrl, ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars($verifyUrl, ENT_QUOTES, 'UTF-8') ?></a></div>
       <?php if ($qrSvg !== ''): ?><div class="qr-code">QR-Code scannen<?= $qrSvg ?></div><?php else: ?><div class="qr-error" role="status"><?= htmlspecialchars($qrError, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></div><?php endif; ?>
     </div>
   </main>
