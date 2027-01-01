@@ -382,6 +382,10 @@ if (
                                 FROM `stavo_user_profiles`",
             'identity_cards' => "SELECT * FROM `stavo_identity_cards`",
             'school_documents' => "SELECT * FROM `stavo_school_documents`",
+            'messages' => "SELECT `id`, `sender_user`, `recipient_user`, `subject`, `body`, `read_at`, `created_at`,
+                                  `attachment_name`, `attachment_mime`, `attachment_size`,
+                                  TO_BASE64(`attachment_data`) AS `attachment_data_base64`
+                           FROM `stavo_messages`",
             'tasks' => "SELECT * FROM `stavo_tasks`",
             'resources' => "SELECT * FROM `stavo_resources`",
             'rooms' => "SELECT * FROM `stavo_rooms`",
@@ -420,7 +424,7 @@ if (
     }
 }
 
-$activeTab = $_GET['tab'] ?? 'calendar';
+$activeTab = $_GET['tab'] ?? 'overview';
 $validTabs = [
     'overview',
     'calendar',
@@ -435,7 +439,7 @@ $validTabs = [
     'system',
 ];
 if (!in_array($activeTab, $validTabs, true)) {
-    $activeTab = 'calendar';
+    $activeTab = 'overview';
 }
 if ($currentUser !== null && !in_array($activeTab, $availableTabs, true)) {
     $activeTab = $availableTabs[0];
@@ -2023,7 +2027,7 @@ $cbForm = $disambiguationPrompt['form_data'] ?? [
           }
           $groupIsActive = in_array($activeTab, $visibleTabs, true);
       ?>
-        <details class="studio-menu-group" <?= $groupIsActive ? 'open' : '' ?>>
+        <details class="studio-menu-group">
           <summary class="studio-menu-trigger <?= $groupIsActive ? 'is-active' : '' ?>"><?= h($group['title']) ?></summary>
           <div class="studio-nav-links">
             <?php foreach ($visibleTabs as $key): ?>
@@ -2043,6 +2047,18 @@ $cbForm = $disambiguationPrompt['form_data'] ?? [
     <script nonce="<?= stavoCspNonce() ?>">
       (function () {
         const groups = Array.from(document.querySelectorAll('.studio-menu-group'));
+        document.addEventListener('pointerdown', event => {
+          const targetGroup = event.target instanceof Element ? event.target.closest('.studio-menu-group') : null;
+          groups.forEach(group => {
+            if (group !== targetGroup) group.open = false;
+          });
+        });
+        document.addEventListener('focusin', event => {
+          const targetGroup = event.target instanceof Element ? event.target.closest('.studio-menu-group') : null;
+          groups.forEach(group => {
+            if (group !== targetGroup) group.open = false;
+          });
+        });
         groups.forEach(group => {
           group.addEventListener('toggle', () => {
             if (!group.open) return;

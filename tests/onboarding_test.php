@@ -30,9 +30,23 @@ $tutorialSource = file_get_contents(dirname(__DIR__) . '/onboarding.php');
 $handbookSource = file_get_contents(dirname(__DIR__) . '/handbook.php');
 expectOnboarding(
     is_string($configSource)
-    && str_contains($configSource, 'stavoOnboardingRequiredForSession($db)')
+    && str_contains($configSource, 'stavoOnboardingRequiredForSession($db, $onboardingContext)')
     && str_contains($configSource, "'onboarding_required' => true"),
-    'Einführungszwang muss zentrale Seitenaufrufe und Sync-API erfassen.'
+    'Die Einführung muss pro Portal-Konto geprüft werden und zentrale Seitenaufrufe sowie Sync-API erfassen.'
+);
+expectOnboarding(
+    is_string($configSource)
+    && str_contains($configSource, "'admin.php' => 'stavo_db_user'")
+    && str_contains($configSource, "'stavo_hub.php' => 'stavo_hub_user'")
+    && str_contains($configSource, "\$onboardingTarget .= '?context='"),
+    'Die Einführung muss für das Portal-Konto geöffnet werden, das den Zugriff ausgelöst hat.'
+);
+expectOnboarding(
+    stavoOnboardingContextForRequest('/admin.php') === 'stavo_db_user'
+    && stavoOnboardingContextForRequest('/stavo_hub.php') === 'stavo_hub_user'
+    && stavoOnboardingContextForRequest('/teachers.php') === 'stavo_teacher_user'
+    && stavoOnboardingContextForRequest('/student_parent.php') === 'stavo_sp_user',
+    'Jedes Portal muss sein eigenes Einführungskonto verwenden.'
 );
 expectOnboarding(
     is_string($authSource)

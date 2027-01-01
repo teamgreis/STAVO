@@ -17,11 +17,17 @@ $contexts = [
 ];
 $username = null;
 $portal = 'index.php';
-foreach ($contexts as $context => $details) {
-    if (is_string($_SESSION[$context] ?? null) && trim($_SESSION[$context]) !== '') {
-        $username = strtolower(trim($_SESSION[$context]));
-        $portal = $details['portal'];
-        break;
+$requestedContext = $_GET['context'] ?? '';
+if (is_string($requestedContext) && isset($contexts[$requestedContext]) && is_string($_SESSION[$requestedContext] ?? null)) {
+    $username = strtolower(trim($_SESSION[$requestedContext]));
+    $portal = $contexts[$requestedContext]['portal'];
+} else {
+    foreach ($contexts as $context => $details) {
+        if (is_string($_SESSION[$context] ?? null) && trim($_SESSION[$context]) !== '') {
+            $username = strtolower(trim($_SESSION[$context]));
+            $portal = $details['portal'];
+            break;
+        }
     }
 }
 if ($username === null) {

@@ -5,7 +5,7 @@ const STAVO_DATA_DIR = __DIR__ . '/data';
 const STAVO_CONFIG_FILE = STAVO_DATA_DIR . '/config.php';
 const STAVO_LEGACY_CONTENT_FILE = STAVO_DATA_DIR . '/content.json';
 const STAVO_DB_CONNECT_TIMEOUT_SECONDS = 5;
-const STAVO_LATEST_SCHEMA_VERSION = 33;
+const STAVO_LATEST_SCHEMA_VERSION = 34;
 const STAVO_APP_VERSION = '6.1.9';
 const STAVO_ONBOARDING_VERSION = '1.1';
 
@@ -362,9 +362,44 @@ function stavoMarkAuthenticatedSession(): void
     $_SESSION['stavo_last_activity_at'] = $now;
 }
 
-function stavoOnboardingRequiredForSession(PDO $db): bool
+function stavoOnboardingContextForRequest(string $scriptName): ?string
 {
-    $contexts = ['stavo_db_user', 'stavo_teacher_user', 'stavo_hub_user', 'stavo_sp_user'];
+    $script = basename($scriptName);
+    if ($script === 'profile.php') {
+        $context = match ($_GET['portal'] ?? '') {
+            'admin' => 'stavo_db_user',
+            'teacher' => 'stavo_teacher_user',
+            'student_parent' => 'stavo_sp_user',
+            default => null,
+        };
+        if ($context !== null) {
+            return $context;
+        }
+        foreach (['stavo_sp_user', 'stavo_teacher_user', 'stavo_db_user'] as $candidateContext) {
+            if (is_string($_SESSION[$candidateContext] ?? null) && trim($_SESSION[$candidateContext]) !== '') {
+                return $candidateContext;
+            }
+        }
+        return null;
+    }
+
+    return match ($script) {
+        'admin.php' => 'stavo_db_user',
+        'teachers.php' => 'stavo_teacher_user',
+        'stavo_hub.php' => 'stavo_hub_user',
+        'student_parent.php' => 'stavo_sp_user',
+        default => null,
+    };
+}
+
+function stavoOnboardingRequiredForSession(PDO $db, ?string $context = null): bool
+{
+    $contexts = $context === null
+        ? ['stavo_db_user', 'stavo_teacher_user', 'stavo_hub_user', 'stavo_sp_user']
+        : [$context];
+    if (array_diff($contexts, ['stavo_db_user', 'stavo_teacher_user', 'stavo_hub_user', 'stavo_sp_user']) !== []) {
+        throw new InvalidArgumentException('Ungültiger STAVO-Einführungskontext.');
+    }
     $checkedUsers = [];
     $stmt = $db->prepare(
         "SELECT u.`id`, o.`completed_version`
@@ -3203,6 +3238,22 @@ function runStavoMigrations(PDO $db): void
         $current = 33;
     }
 
+    if ($current < 34) {
+        $messageAttachmentColumns = [
+            'attachment_name' => "ADD COLUMN `attachment_name` VARCHAR(255) DEFAULT NULL",
+            'attachment_mime' => "ADD COLUMN `attachment_mime` VARCHAR(127) DEFAULT NULL",
+            'attachment_size' => "ADD COLUMN `attachment_size` INT UNSIGNED DEFAULT NULL",
+            'attachment_data' => "ADD COLUMN `attachment_data` MEDIUMBLOB DEFAULT NULL",
+        ];
+        foreach ($messageAttachmentColumns as $column => $definition) {
+            if (!stavoHasColumn($db, 'stavo_messages', $column)) {
+                $db->exec("ALTER TABLE `stavo_messages` {$definition}");
+            }
+        }
+        stavoSetSchemaVersion($db, 34);
+        $current = 34;
+    }
+
     stavoSyncAppVersion($db, STAVO_APP_VERSION);
     stavoEnforceMfaSession($db);
 }
@@ -3917,11 +3968,20 @@ function ensureStavoConfiguredOrRenderSetup(): bool
     $adminPowerControl = !$systemStarted
         && $requestFile === 'admin.php'
         && stavoCurrentSessionIsAdministrator($db);
+    $onboardingContext = stavoOnboardingContextForRequest($requestFile);
+    if ($onboardingContext === null) {
+        foreach (['stavo_db_user', 'stavo_teacher_user', 'stavo_hub_user', 'stavo_sp_user'] as $candidateContext) {
+            if (is_string($_SESSION[$candidateContext] ?? null) && trim($_SESSION[$candidateContext]) !== '') {
+                $onboardingContext = $candidateContext;
+                break;
+            }
+        }
+    }
     if (
         !$adminPowerControl
         &&
         !in_array($requestFile, ['onboarding.php', 'handbook.php', 'mfa.php'], true)
-        && stavoOnboardingRequiredForSession($db)
+        && stavoOnboardingRequiredForSession($db, $onboardingContext)
     ) {
         if ($requestFile === 'api_sync.php') {
             http_response_code(428);
@@ -3933,7 +3993,11 @@ function ensureStavoConfiguredOrRenderSetup(): bool
                 'message' => 'Bitte schließe zuerst die STAVO-Einführung ab.',
             ], JSON_UNESCAPED_UNICODE);
         } else {
-            header('Location: onboarding.php', true, 303);
+            $onboardingTarget = 'onboarding.php';
+            if ($onboardingContext !== null) {
+                $onboardingTarget .= '?context=' . rawurlencode($onboardingContext);
+            }
+            header('Location: ' . $onboardingTarget, true, 303);
         }
         return false;
     }

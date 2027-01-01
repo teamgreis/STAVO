@@ -12,6 +12,8 @@ RUN apt-get update \
     && php -r 'if (!extension_loaded("gd") || !function_exists("imagecreatefromstring") || !function_exists("imagecreatefromjpeg") || !function_exists("imagejpeg") || !function_exists("imagecreatefrompng") || !function_exists("imagepng") || !defined("IMG_JPG") || !defined("IMG_PNG") || (imagetypes() & IMG_JPG) === 0 || (imagetypes() & IMG_PNG) === 0) { fwrite(STDERR, "GD must support JPEG and PNG images\n"); exit(1); }' \
     && rm -rf /var/lib/apt/lists/*
 
+RUN printf 'upload_max_filesize=6M\npost_max_size=7M\n' > /usr/local/etc/php/conf.d/stavo-uploads.ini
+
 COPY docker/apache-stavo.conf /etc/apache2/conf-available/stavo.conf
 RUN a2enmod rewrite \
     && a2enconf stavo

@@ -75,6 +75,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'hub_l
             exit;
         }
     }
+    if (!$canSendMessages) {
+        $messageContacts = array_filter(
+            $messageContacts,
+            static fn(array $contact): bool => $contact['last_at'] !== ''
+        );
+    }
 }
 
 $hubUser = isset($_SESSION['stavo_hub_user']) && is_string($_SESSION['stavo_hub_user']) && $_SESSION['stavo_hub_user'] !== ''
@@ -125,6 +131,8 @@ $allowedSections = ['resources', 'support', 'tasks', 'messages', 'files', 'rooms
 if (!in_array($section, $allowedSections, true)) {
     $section = 'resources';
 }
+$selectedRecipient = $_GET['with'] ?? $_POST['msg_to'] ?? '';
+$selectedRecipient = is_string($selectedRecipient) ? strtolower(trim($selectedRecipient)) : '';
 
 if (isset($_GET['download']) && is_string($_GET['download'])) {
     $downloadId = $_GET['download'];
@@ -155,6 +163,41 @@ if (isset($_GET['download']) && is_string($_GET['download'])) {
     header('X-Content-Type-Options: nosniff');
     header('Cache-Control: private, no-store');
     echo $download['content'];
+    exit;
+}
+
+if (isset($_GET['message_attachment']) && is_string($_GET['message_attachment'])) {
+    $messageId = $_GET['message_attachment'];
+    if ($hubUser === null || !$canViewMessages || !isHubValidId($messageId)) {
+        http_response_code(404);
+        exit('Datei nicht gefunden.');
+    }
+    $attachmentStmt = $db->prepare(
+        "SELECT `attachment_name`, `attachment_mime`, `attachment_size`, `attachment_data`
+         FROM `stavo_messages`
+         WHERE `id` = :id AND (`sender_user` = :sender OR `recipient_user` = :recipient)
+         LIMIT 1"
+    );
+    $attachmentStmt->execute([':id' => $messageId, ':sender' => $hubUser, ':recipient' => $hubUser]);
+    $attachment = $attachmentStmt->fetch();
+    if (
+        !is_array($attachment)
+        || !is_string($attachment['attachment_data'] ?? null)
+        || !is_string($attachment['attachment_name'] ?? null)
+        || !is_string($attachment['attachment_mime'] ?? null)
+    ) {
+        http_response_code(404);
+        exit('Datei nicht gefunden.');
+    }
+    $attachmentName = preg_replace('/[\r\n"\\\\]/', '_', $attachment['attachment_name']);
+    $attachmentName = is_string($attachmentName) && $attachmentName !== '' ? $attachmentName : 'datei';
+    $asciiAttachmentName = preg_replace('/[^A-Za-z0-9._-]/', '_', $attachmentName);
+    header('Content-Type: application/octet-stream');
+    header('Content-Disposition: attachment; filename="' . ($asciiAttachmentName ?: 'datei') . '"; filename*=UTF-8\'\'' . rawurlencode($attachmentName));
+    header('Content-Length: ' . strlen($attachment['attachment_data']));
+    header('X-Content-Type-Options: nosniff');
+    header('Cache-Control: private, no-store');
+    echo $attachment['attachment_data'];
     exit;
 }
 
@@ -380,24 +423,79 @@ if ($hubUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (!$canSendMessages) {
                     $errors[] = 'Keine Berechtigung zum Senden interner Mitteilungen.';
                 } else {
-                    $rec = strtolower(trim((string) ($_POST['msg_to'] ?? '')));
-                    $subj = trim((string) ($_POST['msg_subject'] ?? ''));
-                    $body = trim((string) ($_POST['msg_body'] ?? ''));
-                    if ($rec === '' || $subj === '' || $body === '') {
-                        $errors[] = 'Bitte Empfänger, Betreff und Nachricht ausfüllen.';
-                    } else {
+                    $recipientInput = $_POST['msg_to'] ?? '';
+                    $bodyInput = $_POST['msg_body'] ?? '';
+                    $rec = is_string($recipientInput) ? strtolower(trim($recipientInput)) : '';
+                    $body = is_string($bodyInput) ? trim($bodyInput) : '';
+                    $recipientStmt = $db->prepare(
+                        "SELECT `username` FROM `stavo_users`
+                         WHERE LOWER(`username`) = :username AND `active` = 1 LIMIT 1"
+                    );
+                    $recipientStmt->execute([':username' => $rec]);
+                    $recipientUsername = $recipientStmt->fetchColumn();
+                    $upload = $_FILES['message_file'] ?? null;
+                    $attachmentMetadata = null;
+                    $attachmentContent = null;
+                    $uploadError = $upload === null
+                        ? UPLOAD_ERR_NO_FILE
+                        : (is_array($upload) && is_int($upload['error'] ?? null) ? $upload['error'] : -1);
+                    if ($uploadError !== UPLOAD_ERR_NO_FILE) {
+                        if ($uploadError !== UPLOAD_ERR_OK) {
+                            $errors[] = $uploadError === UPLOAD_ERR_INI_SIZE || $uploadError === UPLOAD_ERR_FORM_SIZE
+                                ? 'Die Datei darf höchstens 5 MB groß sein.'
+                                : 'Datei konnte nicht hochgeladen werden. Bitte wähle sie erneut aus.';
+                        } elseif (
+                            !is_string($upload['tmp_name'] ?? null)
+                            || !is_uploaded_file($upload['tmp_name'])
+                            || (int) ($upload['size'] ?? 0) < 1
+                            || (int) ($upload['size'] ?? 0) > STAVO_HUB_MAX_FILE_BYTES
+                            || !is_string($upload['name'] ?? null)
+                        ) {
+                            $errors[] = 'Die Datei muss vorhanden sein und darf höchstens 5 MB groß sein.';
+                        } else {
+                            $attachmentMetadata = stavoHubFileMetadata($upload['tmp_name'], $upload['name']);
+                            $attachmentContent = file_get_contents($upload['tmp_name']);
+                            if (!is_string($attachmentContent) || strlen($attachmentContent) !== $attachmentMetadata['file_size']) {
+                                throw new RuntimeException('Die hochgeladene Datei konnte nicht vollständig gelesen werden.');
+                            }
+                        }
+                    }
+                    if ($rec === '' || !is_string($recipientUsername) || $rec === $hubUser) {
+                        $errors[] = 'Bitte wähle ein aktives Teamkonto als Empfänger aus.';
+                    } elseif (mb_strlen($body, 'UTF-8') > 5000) {
+                        $errors[] = 'Nachrichten dürfen höchstens 5.000 Zeichen lang sein.';
+                    } elseif ($body === '' && $attachmentMetadata === null) {
+                        $errors[] = 'Bitte schreibe eine Nachricht oder wähle eine Datei aus.';
+                    } elseif ($errors === []) {
                         $id = 'msg_' . bin2hex(random_bytes(5));
-                        $db->prepare(
-                            "INSERT INTO `stavo_messages` (`id`, `sender_user`, `recipient_user`, `subject`, `body`)
-                             VALUES (:id, :snd, :rec, :subj, :body)"
-                        )->execute([
-                            ':id' => $id,
-                            ':snd' => $hubUser,
-                            ':rec' => $rec,
-                            ':subj' => $subj,
-                            ':body' => $body,
-                        ]);
-                        $notices[] = 'Interne Nachricht gesendet.';
+                        $messageStmt = $db->prepare(
+                            "INSERT INTO `stavo_messages`
+                             (`id`, `sender_user`, `recipient_user`, `subject`, `body`,
+                              `attachment_name`, `attachment_mime`, `attachment_size`, `attachment_data`)
+                             VALUES (:id, :sender, :recipient, '', :body, :name, :mime, :size, :content)"
+                        );
+                        $messageStmt->bindValue(':id', $id);
+                        $messageStmt->bindValue(':sender', $hubUser);
+                        $messageStmt->bindValue(':recipient', $recipientUsername);
+                        $messageStmt->bindValue(':body', $body);
+                        $messageStmt->bindValue(
+                            ':name',
+                            $attachmentMetadata['original_name'] ?? null,
+                            $attachmentMetadata === null ? PDO::PARAM_NULL : PDO::PARAM_STR
+                        );
+                        $messageStmt->bindValue(
+                            ':mime',
+                            $attachmentMetadata['mime_type'] ?? null,
+                            $attachmentMetadata === null ? PDO::PARAM_NULL : PDO::PARAM_STR
+                        );
+                        $messageStmt->bindValue(':size', $attachmentMetadata['file_size'] ?? null, $attachmentMetadata === null ? PDO::PARAM_NULL : PDO::PARAM_INT);
+                        $messageStmt->bindValue(':content', $attachmentContent, $attachmentContent === null ? PDO::PARAM_NULL : PDO::PARAM_LOB);
+                        $messageStmt->execute();
+                        stavoWriteAuditLog($db, $hubUser, 'hub.message_send', 'message', $id, $recipientUsername);
+                        header('Location: stavo_hub.php?sec=messages&with=' . rawurlencode($recipientUsername), true, 303);
+                        exit;
+                    } else {
+                        $selectedRecipient = $rec;
                     }
                 }
             } elseif ($action === 'book_room') {
@@ -597,15 +695,78 @@ if ($hubUser !== null) {
 $tasks = $canViewTasks
     ? $db->query("SELECT * FROM `stavo_tasks` ORDER BY `status` ASC, `due_date` ASC LIMIT 30")->fetchAll()
     : [];
+$messageContacts = [];
 $messages = [];
 if ($canViewMessages && $hubUser !== null) {
-    $mStmt = $db->prepare(
-        "SELECT * FROM `stavo_messages`
-         WHERE `recipient_user` = :u1 OR `sender_user` = :u2
-         ORDER BY `created_at` DESC LIMIT 25"
+    $contactsStmt = $db->prepare(
+        "SELECT u.`username`,
+                NULLIF(TRIM(CONCAT(COALESCE(p.`first_name`, ''), ' ', COALESCE(p.`last_name`, ''))), '') AS `display_name`
+         FROM `stavo_users` u
+         LEFT JOIN `stavo_user_profiles` p ON LOWER(p.`username`) = LOWER(u.`username`)
+         WHERE u.`active` = 1 AND LOWER(u.`username`) <> :current_user
+         ORDER BY `display_name` ASC, u.`username` ASC"
     );
-    $mStmt->execute([':u1' => $hubUser, ':u2' => $hubUser]);
-    $messages = $mStmt->fetchAll();
+    $contactsStmt->execute([':current_user' => $hubUser]);
+    foreach ($contactsStmt->fetchAll() as $contact) {
+        $contactUsername = strtolower((string) $contact['username']);
+        $messageContacts[$contactUsername] = [
+            'username' => (string) $contact['username'],
+            'display_name' => is_string($contact['display_name']) ? $contact['display_name'] : (string) $contact['username'],
+            'last_at' => '',
+            'last_summary' => '',
+        ];
+    }
+
+    $recentStmt = $db->prepare(
+        "SELECT `sender_user`, `recipient_user`, `body`, `attachment_name`, `created_at`
+         FROM `stavo_messages`
+         WHERE `recipient_user` = :recipient OR `sender_user` = :sender
+         ORDER BY `created_at` DESC LIMIT 500"
+    );
+    $recentStmt->execute([':recipient' => $hubUser, ':sender' => $hubUser]);
+    foreach ($recentStmt->fetchAll() as $recentMessage) {
+        $peer = strtolower((string) $recentMessage['sender_user']) === $hubUser
+            ? strtolower((string) $recentMessage['recipient_user'])
+            : strtolower((string) $recentMessage['sender_user']);
+        if (isset($messageContacts[$peer]) && $messageContacts[$peer]['last_at'] === '') {
+            $preview = trim((string) $recentMessage['body']);
+            if ($preview === '' && is_string($recentMessage['attachment_name'])) {
+                $preview = 'Datei: ' . $recentMessage['attachment_name'];
+            }
+            $messageContacts[$peer]['last_summary'] = mb_substr($preview, 0, 90, 'UTF-8');
+            $messageContacts[$peer]['last_at'] = (string) $recentMessage['created_at'];
+        }
+    }
+    uasort($messageContacts, static function (array $left, array $right): int {
+        $dateOrder = strcmp($right['last_at'], $left['last_at']);
+        return $dateOrder !== 0 ? $dateOrder : strcasecmp($left['display_name'], $right['display_name']);
+    });
+
+    if ($selectedRecipient !== '' && !isset($messageContacts[$selectedRecipient])) {
+        $selectedRecipient = '';
+    }
+    if ($selectedRecipient !== '') {
+        $db->prepare(
+            "UPDATE `stavo_messages`
+             SET `read_at` = CURRENT_TIMESTAMP
+             WHERE `sender_user` = :sender AND `recipient_user` = :recipient AND `read_at` IS NULL"
+        )->execute([':sender' => $selectedRecipient, ':recipient' => $hubUser]);
+        $threadStmt = $db->prepare(
+            "SELECT `id`, `sender_user`, `recipient_user`, `subject`, `body`, `attachment_name`, `attachment_mime`,
+                    `attachment_size`, `read_at`, `created_at`
+             FROM `stavo_messages`
+             WHERE (`sender_user` = :sender AND `recipient_user` = :recipient)
+                OR (`sender_user` = :other_sender AND `recipient_user` = :other_recipient)
+             ORDER BY `created_at` DESC LIMIT 200"
+        );
+        $threadStmt->execute([
+            ':sender' => $hubUser,
+            ':recipient' => $selectedRecipient,
+            ':other_sender' => $selectedRecipient,
+            ':other_recipient' => $hubUser,
+        ]);
+        $messages = array_reverse($threadStmt->fetchAll());
+    }
 }
 $rooms = ($canViewRooms || $canBookRooms || $canManageRooms)
     ? $db->query("SELECT * FROM `stavo_rooms` WHERE `active` = 1 ORDER BY `name` ASC")->fetchAll()
@@ -679,6 +840,55 @@ $canManageSelectedGroup = $selectedGroupId !== ''
     .h-alert { padding: 12px 14px; border-radius: 12px; margin-top: 14px; font-weight: 600; }
     .h-alert--ok { background: #eaf7ef; color: #165b33; border: 1px solid #b7e4c7; }
     .h-alert--err { background: #fdecec; color: #8c1c23; border: 1px solid #f5c2c7; }
+    .message-layout {
+      display: grid;
+      grid-template-columns: minmax(230px, 300px) minmax(0, 1fr);
+      min-height: 520px;
+      overflow: hidden;
+      border: 1px solid var(--stavo-line);
+      border-radius: 16px;
+      background: #fff;
+      box-shadow: var(--stavo-shadow);
+    }
+    .message-sidebar { min-width: 0; border-right: 1px solid var(--stavo-line); }
+    .message-sidebar-heading { padding: 16px; border-bottom: 1px solid var(--stavo-line); }
+    .message-sidebar-heading h2 { margin: 0 0 10px; color: var(--stavo-plum); font-size: 1.1rem; }
+    .message-sidebar-heading input { width: 100%; }
+    .message-contact-list { max-height: 62vh; overflow-y: auto; }
+    .message-contact {
+      display: block;
+      padding: 12px 16px;
+      border-bottom: 1px solid #eee8f5;
+      color: var(--stavo-ink);
+      text-decoration: none;
+    }
+    .message-contact:hover,
+    .message-contact:focus-visible,
+    .message-contact.is-active { background: #f2edff; }
+    .message-contact[hidden],
+    #message-search-empty[hidden] { display: none; }
+    .message-contact-name { display: flex; justify-content: space-between; gap: 8px; font-weight: 700; }
+    .message-contact-preview { display: block; overflow: hidden; color: var(--stavo-muted); font-size: .84rem; text-overflow: ellipsis; white-space: nowrap; }
+    .message-thread { display: flex; min-width: 0; flex-direction: column; }
+    .message-thread-heading { padding: 14px 18px; border-bottom: 1px solid var(--stavo-line); }
+    .message-thread-heading h2 { margin: 0; color: var(--stavo-plum); font-size: 1.05rem; }
+    .message-list { display: flex; flex: 1; min-height: 300px; max-height: 58vh; flex-direction: column; gap: 10px; overflow-y: auto; padding: 16px; background: #faf8fd; }
+    .message-bubble { align-self: flex-start; max-width: min(82%, 620px); padding: 10px 12px; border: 1px solid var(--stavo-line); border-radius: 14px 14px 14px 4px; background: #fff; overflow-wrap: anywhere; }
+    .message-bubble.is-own { align-self: flex-end; border-color: #d9c9f3; border-radius: 14px 14px 4px 14px; background: #efe8fb; }
+    .message-bubble p { margin: 5px 0; white-space: pre-wrap; }
+    .message-bubble time { color: var(--stavo-muted); font-size: .76rem; }
+    .message-attachment { display: block; margin-top: 7px; font-size: .88rem; font-weight: 650; }
+    .message-compose { padding: 14px 16px; border-top: 1px solid var(--stavo-line); }
+    .message-compose textarea { width: 100%; min-height: 72px; resize: vertical; }
+    .message-compose-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 8px; }
+    .message-empty { display: grid; flex: 1; place-items: center; padding: 28px; color: var(--stavo-muted); text-align: center; }
+    @media (max-width: 700px) {
+      .message-layout { grid-template-columns: minmax(0, 1fr); }
+      .message-sidebar { border-right: 0; border-bottom: 1px solid var(--stavo-line); }
+      .message-contact-list { display: flex; max-height: 180px; overflow: auto; }
+      .message-contact { min-width: 180px; border-right: 1px solid #eee8f5; border-bottom: 0; }
+      .message-list { max-height: 48vh; }
+    }
     .emergency-box {
       background: #fff5f7;
       border: 1px solid #f3c6d0;
@@ -967,60 +1177,82 @@ $canManageSelectedGroup = $selectedGroupId !== ''
     </div>
 
   <?php elseif ($section === 'messages' && $canViewMessages): ?>
-    <div class="<?= $canSendMessages ? 'grid-2' : 'grid-1' ?>">
-      <?php if ($canSendMessages): ?>
-      <div class="surface">
-        <h2 style="margin:0 0 12px; font-size:1.15rem; color:var(--stavo-plum);">Interne Mitteilung senden</h2>
-        <form method="post">
-          <input type="hidden" name="csrf_token" value="<?= mh(mCsrfToken()) ?>">
-          <input type="hidden" name="sec" value="messages">
-          <input type="hidden" name="action" value="send_message">
-          <div class="h-field">
-            <label for="msg_to">Empfänger (Benutzername) *</label>
-            <input id="msg_to" name="msg_to" type="text" required>
-          </div>
-          <div class="h-field">
-            <label for="msg_subject">Betreff *</label>
-            <input id="msg_subject" name="msg_subject" type="text" required>
-          </div>
-          <div class="h-field">
-            <label for="msg_body">Nachricht *</label>
-            <textarea id="msg_body" name="msg_body" rows="3" required></textarea>
-          </div>
-          <button class="btn" style="background:var(--stavo-wine); color:#fff;" type="submit">Senden</button>
-        </form>
-      </div>
-      <?php endif; ?>
+    <div class="message-layout">
+      <aside class="message-sidebar" aria-label="Kontakte">
+        <div class="message-sidebar-heading">
+          <h2>Nachrichten</h2>
+          <label for="message-search">Person suchen</label>
+          <input id="message-search" type="search" placeholder="Person suchen …" autocomplete="off">
+        </div>
+        <div class="message-contact-list" id="message-contact-list">
+          <?php foreach ($messageContacts as $contactKey => $contact): ?>
+            <a class="message-contact <?= $selectedRecipient === $contactKey ? 'is-active' : '' ?>"
+               data-message-contact
+               data-search="<?= mh(mb_strtolower($contact['display_name'] . ' ' . $contact['username'], 'UTF-8')) ?>"
+               href="?sec=messages&amp;with=<?= rawurlencode($contact['username']) ?>"
+               <?= $selectedRecipient === $contactKey ? 'aria-current="page"' : '' ?>>
+              <span class="message-contact-name">
+                <span><?= mh($contact['display_name']) ?></span>
+                <?php if ($contact['last_at'] !== ''): ?><time><?= mh(date('H:i', strtotime($contact['last_at']))) ?></time><?php endif; ?>
+              </span>
+              <span class="message-contact-preview"><?= mh($contact['last_summary'] !== '' ? $contact['last_summary'] : $contact['username']) ?></span>
+            </a>
+          <?php endforeach; ?>
+          <p id="message-search-empty" class="message-empty" <?= $messageContacts !== [] ? 'hidden' : '' ?>>
+            <?= $messageContacts === [] ? 'Keine Kontakte verfügbar.' : 'Keine passende Person gefunden.' ?>
+          </p>
+        </div>
+      </aside>
 
-      <div class="surface">
-        <h2 style="margin:0 0 12px; font-size:1.15rem; color:var(--stavo-plum);">Unterhaltung</h2>
-        <?php if ($messages === []): ?>
-          <p style="color:var(--stavo-muted);">Noch keine Nachrichten vorhanden.</p>
-        <?php endif; ?>
-        <?php foreach ($messages as $m): ?>
-          <div class="event-card">
-            <div class="event-top">
-              <span class="tag"><?= mh((string) $m['sender_user']) ?> → <?= mh((string) $m['recipient_user']) ?></span>
-              <small style="color:var(--stavo-muted);"><?= mh((string) $m['created_at']) ?></small>
-            </div>
-            <strong><?= mh((string) $m['subject']) ?></strong>
-            <p style="margin:6px 0 0; font-size:0.92rem;"><?= nl2br(mh((string) $m['body'])) ?></p>
-            <?php if ($canSendMessages): ?>
-              <?php
-              $replyTo = strtolower((string) $m['sender_user']) === $hubUser
-                  ? (string) $m['recipient_user']
-                  : (string) $m['sender_user'];
-              $replySubject = str_starts_with(strtolower((string) $m['subject']), 're:')
-                  ? (string) $m['subject']
-                  : 'Re: ' . (string) $m['subject'];
-              ?>
-              <button class="btn btn-sm" type="button" data-message-reply
-                      data-reply-to="<?= mh($replyTo) ?>"
-                      data-reply-subject="<?= mh($replySubject) ?>">Antworten</button>
-            <?php endif; ?>
+      <section class="message-thread" aria-label="Chat">
+        <?php if ($selectedRecipient !== '' && isset($messageContacts[$selectedRecipient])): ?>
+          <?php $activeContact = $messageContacts[$selectedRecipient]; ?>
+          <div class="message-thread-heading">
+            <h2><?= mh($activeContact['display_name']) ?></h2>
+            <span style="color:var(--stavo-muted);font-size:.84rem;"><?= mh($activeContact['username']) ?></span>
           </div>
-        <?php endforeach; ?>
-      </div>
+          <div class="message-list" id="message-list" aria-live="polite">
+            <?php if ($messages === []): ?>
+              <div class="message-empty">Noch keine Nachrichten. Schreib den ersten Satz.</div>
+            <?php endif; ?>
+            <?php foreach ($messages as $message): ?>
+              <?php $isOwnMessage = strtolower((string) $message['sender_user']) === $hubUser; ?>
+              <article class="message-bubble <?= $isOwnMessage ? 'is-own' : '' ?>">
+                <?php if ((string) $message['subject'] !== ''): ?><strong><?= mh((string) $message['subject']) ?></strong><?php endif; ?>
+                <?php if ((string) $message['body'] !== ''): ?><p><?= mh((string) $message['body']) ?></p><?php endif; ?>
+                <?php if (is_string($message['attachment_name'])): ?>
+                  <a class="message-attachment" href="?message_attachment=<?= rawurlencode((string) $message['id']) ?>">
+                    Datei: <?= mh((string) $message['attachment_name']) ?>
+                    <?php if (is_numeric($message['attachment_size'])): ?> · <?= number_format((int) $message['attachment_size'] / 1024, 0, ',', '.') ?> KB<?php endif; ?>
+                  </a>
+                <?php endif; ?>
+                <time><?= mh((string) $message['created_at']) ?></time>
+              </article>
+            <?php endforeach; ?>
+          </div>
+          <?php if ($canSendMessages): ?>
+            <form class="message-compose" method="post" enctype="multipart/form-data">
+              <input type="hidden" name="csrf_token" value="<?= mh(mCsrfToken()) ?>">
+              <input type="hidden" name="sec" value="messages">
+              <input type="hidden" name="action" value="send_message">
+              <input type="hidden" name="msg_to" value="<?= mh($selectedRecipient) ?>">
+              <div class="h-field" style="margin:0;">
+                <label for="msg_body">Nachricht</label>
+                <textarea id="msg_body" name="msg_body" maxlength="5000" placeholder="Nachricht schreiben …"></textarea>
+              </div>
+              <div class="message-compose-actions">
+                <label for="message_file">Datei anhängen (PDF, JPG, PNG, WebP, TXT, CSV · max. 5 MB)</label>
+                <input id="message_file" name="message_file" type="file" accept=".pdf,.jpg,.jpeg,.png,.webp,.txt,.csv">
+                <button class="btn" style="background:var(--stavo-wine);color:#fff;" type="submit">Senden</button>
+              </div>
+            </form>
+          <?php endif; ?>
+        <?php else: ?>
+          <div class="message-empty">
+            <?= $canSendMessages ? 'Suche links nach einer Person und wähle sie aus, um einen Chat zu beginnen.' : 'Wähle links eine Unterhaltung aus.' ?>
+          </div>
+        <?php endif; ?>
+      </section>
     </div>
 
   <?php elseif ($section === 'files' && $canViewFiles && $hubUser !== null): ?>
@@ -1319,21 +1551,39 @@ $canManageSelectedGroup = $selectedGroupId !== ''
 <script src="assets/security-ui.js" defer></script>
 <script nonce="<?= stavoCspNonce() ?>">
   (function () {
-    const recipient = document.getElementById('msg_to');
-    const subject = document.getElementById('msg_subject');
-    const body = document.getElementById('msg_body');
-    if (!recipient || !subject || !body) return;
-    document.querySelectorAll('[data-message-reply]').forEach(button => {
-      button.addEventListener('click', () => {
-        recipient.value = button.dataset.replyTo || '';
-        subject.value = button.dataset.replySubject || '';
-        body.focus();
-        recipient.closest('form')?.scrollIntoView({
-          behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
-          block: 'center',
+    const search = document.getElementById('message-search');
+    const contacts = Array.from(document.querySelectorAll('[data-message-contact]'));
+    const emptyResult = document.getElementById('message-search-empty');
+    if (search) {
+      search.addEventListener('input', () => {
+        let visibleCount = 0;
+        const query = search.value.trim().toLocaleLowerCase();
+        contacts.forEach(contact => {
+          const visible = (contact.dataset.search || '').toLocaleLowerCase().includes(query);
+          contact.hidden = !visible;
+          if (visible) visibleCount++;
         });
+        if (emptyResult) {
+          emptyResult.hidden = contacts.length > 0 && visibleCount > 0;
+          if (contacts.length > 0) emptyResult.textContent = 'Keine passende Person gefunden.';
+        }
       });
-    });
+    }
+    const messageList = document.getElementById('message-list');
+    if (messageList) {
+      messageList.scrollTop = messageList.scrollHeight;
+    }
+    const messageForm = document.querySelector('.message-compose');
+    if (messageForm) {
+      messageForm.addEventListener('submit', event => {
+        const body = document.getElementById('msg_body');
+        const file = document.getElementById('message_file');
+        if ((!body || body.value.trim() === '') && (!file || file.files.length === 0)) {
+          event.preventDefault();
+          if (body) body.focus();
+        }
+      });
+    }
   })();
 </script>
 </body>

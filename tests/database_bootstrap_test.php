@@ -43,6 +43,17 @@ expectDatabaseBootstrap(
     (int) $audienceColumnStmt->fetchColumn() === 1,
     'Die Dateizielgruppe wurde durch die Datenbankmigration nicht angelegt.'
 );
+$messageAttachmentColumnsStmt = $db->prepare(
+    "SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'stavo_messages'
+       AND column_name IN ('attachment_name', 'attachment_mime', 'attachment_size', 'attachment_data')"
+);
+$messageAttachmentColumnsStmt->execute();
+expectDatabaseBootstrap(
+    (int) $messageAttachmentColumnsStmt->fetchColumn() === 4,
+    'Die Nachrichtenanhänge wurden durch die Datenbankmigration nicht vollständig angelegt.'
+);
 
 expectDatabaseBootstrap(
     date_default_timezone_get() === 'Europe/Berlin',
