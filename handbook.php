@@ -89,7 +89,7 @@ foreach ($authKeys as $key) {
       <article><h3>Stunden- und Vertretungsplan</h3><p>Der Planbereich zeigt veröffentlichte Wochenpläne und datumsbezogene Vertretungen, sofern die Schule diese pflegt.</p><a href="plan.php">Planbereich öffnen</a></article>
       <article><h3>Schüler:innen &amp; Eltern</h3><p>Je nach Freigabe: Profil, Klassenbuchinformationen, Hausaufgaben, Anwesenheit, Entschuldigungen und verknüpfte Schülerprofile.</p><a href="student_parent.php">Bereich öffnen</a></article>
       <article><h3>Lehrer-Portal</h3><p>Berechtigte Lehrkräfte können unter anderem Hausaufgaben, Klassenbuch, Anwesenheit, Entschuldigungen und Leistungsnachweise für zugewiesene Klassen verwalten.</p><a href="teachers.php">Bereich öffnen</a></article>
-      <article><h3>Kommunikation &amp; Hilfe</h3><p>Je nach Berechtigung: interne Nachrichten, sichere Dateien, Ressourcen, vertrauliche Gesprächsanfragen, Aufgaben, Räume und Gruppenarbeitsbereiche.</p><a href="stavo_hub.php">Bereich öffnen</a></article>
+      <article><h3>Kommunikation &amp; Hilfe</h3><p>Je nach Berechtigung: interne Nachrichten, sichere Dateien, vertrauliche Gesprächsanfragen, Aufgaben, Räume und Gruppenarbeitsbereiche.</p><a href="stavo_hub.php">Bereich öffnen</a></article>
       <article><h3>Team-Studio</h3><p>Verwaltung für berechtigte Personen: Inhalte, Kalender, Konten, Klassen, Design, Module, Systemeinstellungen und weitere Schulfunktionen.</p><a href="admin.php">Anmelden / öffnen</a></article>
       <article><h3>Monitor-Board</h3><p>Für öffentliche Folien ist kein Login nötig. Interne bzw. Lehrkräfte-Folien sind zugriffsbeschränkt; Monitore im Lehrerzimmer benötigen den von der Schule eingerichteten Zugang.</p><a href="display.php">Monitor-Board öffnen</a></article>
       <article><h3>Profile und Dokumente</h3><p>Das Profil zeigt die für dein Konto freigegebenen Kontaktdaten und Dokumente. Ausweise und Bescheinigungen sind nur für berechtigte Personen zugänglich.</p><a href="profile.php">Profil öffnen</a></article>
@@ -112,7 +112,7 @@ foreach ($authKeys as $key) {
     <h3>Klassen, Gruppen und interne Teamarbeit</h3>
     <p>Schuladministration richtet Klassen, Konten, Elternverknüpfungen, Gruppen und Rechte ein. Interne Aufgaben, Nachrichten und Raumreservierungen sind nur für freigeschaltete Konten vorgesehen. Prüfe Empfänger:innen vor dem Versenden vertraulicher Informationen.</p>
     <h3>Stundenplan und Vertretungen</h3>
-    <p>Der Plan wird durch die Schule gepflegt. Prüfe bei kurzfristigen Änderungen zusätzlich die offiziellen schulischen Kommunikationswege; STAVO kann nicht garantieren, dass jede Änderung sofort erfasst oder zugestellt wurde.</p>
+    <p>Der öffentliche Plan zeigt die Klassenpläne und Vertretungen. Im Schüler- und Elternbereich steht für freigegebene Profile der persönliche Wochenplan mit individuellen Abweichungen; tagesaktuelle Vertretungen sind dort nicht eingerechnet. Berechtigte verwalten die Abweichungen in der Stundenplanverwaltung. Prüfe bei kurzfristigen Änderungen zusätzlich die offiziellen schulischen Kommunikationswege.</p>
   </section>
 
   <section id="kontosicherheit" class="surface handbook-section">

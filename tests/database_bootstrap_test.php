@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 require dirname(__DIR__) . '/db_config.php';
+require dirname(__DIR__) . '/timetable.php';
 
 function expectDatabaseBootstrap(bool $condition, string $message): void
 {
@@ -19,6 +20,7 @@ $requiredTables = [
     'stavo_blocks',
     'stavo_data_change_state',
     'stavo_hub_files',
+    'stavo_student_timetable_overrides',
 ];
 $tableStmt = $db->prepare(
     "SELECT COUNT(*) FROM information_schema.tables
@@ -63,6 +65,50 @@ expectDatabaseBootstrap(
     stavoGetSchemaVersion($db) === STAVO_LATEST_SCHEMA_VERSION,
     'Die Datenbankmigrationen wurden nicht vollständig ausgeführt.'
 );
+$timetableTestId = 'tt_' . bin2hex(random_bytes(8));
+$timetableClass = 'test_' . bin2hex(random_bytes(8));
+$db->beginTransaction();
+try {
+    $db->prepare(
+        "INSERT INTO `stavo_students` (`id`, `display_name`, `class_label`, `support_note`)
+         VALUES (:id, 'Stundenplan-Test', :class_name, '')"
+    )->execute([':id' => $timetableTestId, ':class_name' => $timetableClass]);
+    $db->prepare(
+        "INSERT INTO `stavo_timetable_entries`
+         (`id`, `class_name`, `weekday`, `period_number`, `period_count`, `subject`)
+         VALUES (:id, :class_name, 1, 1, 2, 'Mathematik')"
+    )->execute([':id' => bin2hex(random_bytes(16)), ':class_name' => $timetableClass]);
+    $db->prepare(
+        "INSERT INTO `stavo_student_timetable_overrides`
+         (`student_id`, `weekday`, `period_number`, `kind`, `subject`)
+         VALUES (:student_id, 1, 2, 'individual', 'Informatik')"
+    )->execute([':student_id' => $timetableTestId]);
+    $personalPlan = stavoLoadStudentTimetable($db, $timetableTestId, $timetableClass);
+    expectDatabaseBootstrap(
+        $personalPlan[1][1]['subject'] === 'Mathematik' && $personalPlan[1][2]['subject'] === 'Informatik',
+        'Die individuelle Stunde muss einen Teil der gespeicherten Doppelstunde ersetzen.'
+    );
+    $db->prepare("DELETE FROM `stavo_student_timetable_overrides` WHERE `student_id` = :id")
+        ->execute([':id' => $timetableTestId]);
+    $restoredPlan = stavoLoadStudentTimetable($db, $timetableTestId, $timetableClass);
+    expectDatabaseBootstrap(
+        $restoredPlan[1][2]['subject'] === 'Mathematik',
+        'Nach dem Zurücksetzen muss wieder der Klassenplan gelten.'
+    );
+    $db->prepare(
+        "INSERT INTO `stavo_student_timetable_overrides`
+         (`student_id`, `weekday`, `period_number`, `kind`)
+         VALUES (:student_id, 1, 2, 'free')"
+    )->execute([':student_id' => $timetableTestId]);
+    $db->prepare("DELETE FROM `stavo_students` WHERE `id` = :id")->execute([':id' => $timetableTestId]);
+    $remainingOverrides = $db->prepare(
+        "SELECT COUNT(*) FROM `stavo_student_timetable_overrides` WHERE `student_id` = :id"
+    );
+    $remainingOverrides->execute([':id' => $timetableTestId]);
+    expectDatabaseBootstrap((int) $remainingOverrides->fetchColumn() === 0, 'Beim Löschen des Schülerprofils müssen seine individuellen Stunden entfernt werden.');
+} finally {
+    $db->rollBack();
+}
 expectDatabaseBootstrap(
     !stavoSystemStarted($db),
     'Eine Neuinstallation muss bis zur expliziten Admin-Aktion abgeschaltet bleiben.'

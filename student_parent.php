@@ -2,7 +2,9 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/db_config.php';
+require_once __DIR__ . '/timetable.php';
 stavoStartSession();
+header('Cache-Control: private, no-store');
 
 if (!ensureStavoConfiguredOrRenderSetup()) {
     exit;
@@ -282,6 +284,8 @@ $canViewHomework = false;
 $canViewAttendance = false;
 $canViewGrades = false;
 $gradeEntries = [];
+$personalSchedules = [];
+$scheduleTimes = [];
 
 if ($spUser !== null) {
     $canViewAllStudents = stavoHasPermission($db, $spUser, 'students.view');
@@ -396,6 +400,19 @@ if ($spUser !== null) {
         $profileStmt->execute([':username' => $spUser]);
         $submissionProfiles = $profileStmt->fetchAll();
     }
+    $moduleSettings = stavoGetModuleSettings($db);
+    if (!empty($moduleSettings['timetable']) && $submissionProfiles !== []) {
+        foreach ($submissionProfiles as $profile) {
+            $personalSchedules[(string) $profile['id']] = stavoLoadStudentTimetable(
+                $db,
+                (string) $profile['id'],
+                (string) $profile['class_label']
+            );
+        }
+        foreach ($db->query("SELECT `period_number`, `start_time`, `end_time` FROM `stavo_period_times` WHERE `period_number` BETWEEN 1 AND 9")->fetchAll() as $periodTime) {
+            $scheduleTimes[(int) $periodTime['period_number']] = $periodTime;
+        }
+    }
     $profileIds = array_map(static fn(array $profile): string => (string) $profile['id'], $submissionProfiles);
     if ($canViewGrades && $profileIds !== [] && in_array($spRole, ['student', 'parent'], true)) {
         $placeholders = implode(',', array_fill(0, count($profileIds), '?'));
@@ -452,6 +469,10 @@ if ($spUser !== null) {
     .sp-field { min-width: 0; margin-bottom: 14px; }
     .sp-field label { display: block; color: var(--stavo-ink); font-weight: 650; font-size: 0.9rem; margin-bottom: 6px; }
     .sp-err { background: #fdecec; color: #8c1c23; border: 1px solid #f5c2c7; padding: 12px 14px; border-radius: 12px; margin-top: 14px; font-weight: 600; }
+    .sp-timetable-wrap { overflow-x: auto; }
+    .sp-timetable { width: 100%; min-width: 700px; border-collapse: collapse; }
+    .sp-timetable th, .sp-timetable td { padding: 9px; border: 1px solid var(--stavo-line); text-align: left; vertical-align: top; }
+    .sp-timetable th { background: #f6effa; }
   </style>
 </head>
 <body>
@@ -566,6 +587,40 @@ if ($spUser !== null) {
         <?php endif; ?>
       </section>
     </div>
+    <?php if ($personalSchedules !== []): ?>
+      <section class="surface" style="margin-top:18px;">
+        <h2 style="margin:0 0 8px;color:var(--stavo-plum);">Persönlicher Wochenstundenplan</h2>
+        <p style="color:var(--stavo-muted);">Wiederkehrender Wochenplan einschließlich individueller Stunden. Tagesaktuelle Vertretungen werden hier nicht eingerechnet; bitte zusätzlich den <a href="plan.php">Vertretungsplan</a> beachten.</p>
+        <?php foreach ($submissionProfiles as $profile): ?>
+          <?php $personalSchedule = $personalSchedules[(string) $profile['id']]; ?>
+          <h3><?= sph((string) $profile['display_name']) ?> · <?= sph((string) $profile['class_label']) ?></h3>
+          <div class="sp-timetable-wrap"><table class="sp-timetable">
+            <thead><tr><th>Stunde</th><th>Montag</th><th>Dienstag</th><th>Mittwoch</th><th>Donnerstag</th><th>Freitag</th></tr></thead>
+            <tbody>
+              <?php for ($period = 1; $period <= 9; $period++): ?>
+                <tr><th><?= $period ?>. Stunde
+                  <?php if (!empty($scheduleTimes[$period]['start_time']) && !empty($scheduleTimes[$period]['end_time'])): ?>
+                    <small style="display:block;white-space:nowrap;"><?= sph((string) $scheduleTimes[$period]['start_time']) ?>–<?= sph((string) $scheduleTimes[$period]['end_time']) ?></small>
+                  <?php endif; ?>
+                </th>
+                <?php for ($day = 1; $day <= 5; $day++): ?>
+                  <?php $lesson = $personalSchedule[$day][$period] ?? null; ?>
+                  <td>
+                    <?php if ($lesson === null): ?>–<?php elseif ($lesson['source'] === 'free'): ?>Frei
+                    <?php else: ?>
+                      <strong><?= sph($lesson['subject']) ?></strong>
+                      <?php if ($lesson['teacher'] !== ''): ?><div><?= sph($lesson['teacher']) ?></div><?php endif; ?>
+                      <?php if ($lesson['room'] !== ''): ?><div>Raum <?= sph($lesson['room']) ?></div><?php endif; ?>
+                    <?php endif; ?>
+                  </td>
+                <?php endfor; ?>
+                </tr>
+              <?php endfor; ?>
+            </tbody>
+          </table></div>
+        <?php endforeach; ?>
+      </section>
+    <?php endif; ?>
     <?php if ($canViewGrades && in_array($spRole, ['student', 'parent'], true)): ?>
       <section class="surface" style="margin-top:18px;">
         <h2 style="margin:0 0 12px;font-size:1.2rem;color:var(--stavo-plum);">Freigegebene Noten &amp; Leistungen</h2>

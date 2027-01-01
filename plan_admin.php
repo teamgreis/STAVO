@@ -2,7 +2,9 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/db_config.php';
+require_once __DIR__ . '/timetable.php';
 stavoStartSession();
+header('Cache-Control: private, no-store');
 
 if (!ensureStavoConfiguredOrRenderSetup()) {
     exit;
@@ -75,6 +77,9 @@ function planAdminTeacherUser(PDO $db, string $key): string
 
 $errors = [];
 $notices = [];
+$selectedStudentId = is_string($_POST['student_id'] ?? null)
+    ? trim($_POST['student_id'])
+    : (is_string($_GET['student_id'] ?? null) ? trim($_GET['student_id']) : '');
 $status = is_string($_GET['status'] ?? null) ? $_GET['status'] : '';
 if ($status === 'saved') {
     $notices[] = 'Änderungen gespeichert.';
@@ -110,6 +115,45 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $stmt = $db->prepare("UPDATE `stavo_period_times` SET `start_time` = :start, `end_time` = :end WHERE `period_number` = :period");
                 $stmt->execute([':start' => $start, ':end' => $end, ':period' => $period]);
                 stavoWriteAuditLog($db, $currentUser, 'timetable.period_time.save', 'period', (string) $period, $start . '–' . $end);
+            } elseif ($action === 'save_student_timetable') {
+                $studentId = planAdminText('student_id', 40, true);
+                $studentStmt = $db->prepare("SELECT 1 FROM `stavo_students` WHERE `id` = :id AND `active` = 1 LIMIT 1");
+                $studentStmt->execute([':id' => $studentId]);
+                if (!$studentStmt->fetchColumn()) {
+                    throw new InvalidArgumentException('Bitte ein aktives Schülerprofil auswählen.');
+                }
+                $weekday = planAdminInteger('weekday', 1, 5);
+                $period = planAdminInteger('period_number', 1, 9);
+                $kind = planAdminText('student_lesson_kind', 16, true);
+                if (!in_array($kind, ['class', 'individual', 'free'], true)) {
+                    throw new InvalidArgumentException('Bitte eine gültige Art der Stunde auswählen.');
+                }
+                if ($kind === 'class') {
+                    $db->prepare(
+                        "DELETE FROM `stavo_student_timetable_overrides`
+                         WHERE `student_id` = :student_id AND `weekday` = :weekday AND `period_number` = :period"
+                    )->execute([':student_id' => $studentId, ':weekday' => $weekday, ':period' => $period]);
+                } else {
+                    $subject = $kind === 'individual' ? planAdminText('subject', 100, true) : '';
+                    $teacher = $kind === 'individual' ? planAdminText('teacher', 120) : '';
+                    $room = $kind === 'individual' ? planAdminText('room', 80) : '';
+                    $db->prepare(
+                        "INSERT INTO `stavo_student_timetable_overrides`
+                         (`student_id`, `weekday`, `period_number`, `kind`, `subject`, `teacher`, `room`)
+                         VALUES (:student_id, :weekday, :period, :kind, :subject, :teacher, :room)
+                         ON DUPLICATE KEY UPDATE `kind` = VALUES(`kind`), `subject` = VALUES(`subject`),
+                           `teacher` = VALUES(`teacher`), `room` = VALUES(`room`)"
+                    )->execute([
+                        ':student_id' => $studentId,
+                        ':weekday' => $weekday,
+                        ':period' => $period,
+                        ':kind' => $kind,
+                        ':subject' => $subject,
+                        ':teacher' => $teacher,
+                        ':room' => $room,
+                    ]);
+                }
+                stavoWriteAuditLog($db, $currentUser, 'timetable.student.save', 'student', $studentId, 'Wochentag ' . $weekday . ', Stunde ' . $period);
             } elseif ($action === 'save_timetable_entry') {
                 $className = planAdminText('class_name', 60, true);
                 $weekday = planAdminInteger('weekday', 1, 5);
@@ -360,7 +404,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             $deleted = in_array($action, ['delete_timetable_entry', 'delete_substitution', 'delete_teacher_absence'], true);
-            header('Location: plan_admin.php?status=' . ($deleted ? 'deleted' : 'saved'));
+            $redirect = 'plan_admin.php?status=' . ($deleted ? 'deleted' : 'saved');
+            if ($action === 'save_student_timetable') {
+                $redirect .= '&student_id=' . rawurlencode($studentId) . '#student-timetable';
+            }
+            header('Location: ' . $redirect, true, 303);
             exit;
         } catch (InvalidArgumentException $e) {
             $errors[] = $e->getMessage();
@@ -461,6 +509,20 @@ $classes = $db->query(
      UNION SELECT DISTINCT `class_name` FROM `stavo_timetable_entries`
      ORDER BY `class_name`"
 )->fetchAll(PDO::FETCH_COLUMN);
+$planStudents = $db->query(
+    "SELECT `id`, `display_name`, `class_label` FROM `stavo_students`
+     WHERE `active` = 1 ORDER BY `class_label`, `display_name`, `id`"
+)->fetchAll();
+$selectedPlanStudent = null;
+foreach ($planStudents as $planStudent) {
+    if ((string) $planStudent['id'] === $selectedStudentId) {
+        $selectedPlanStudent = $planStudent;
+        break;
+    }
+}
+$studentSchedule = $selectedPlanStudent !== null
+    ? stavoLoadStudentTimetable($db, $selectedStudentId, (string) $selectedPlanStudent['class_label'])
+    : [];
 $weekdays = [1 => 'Montag', 2 => 'Dienstag', 3 => 'Mittwoch', 4 => 'Donnerstag', 5 => 'Freitag'];
 $today = date('Y-m-d');
 $availabilityJson = json_encode([
@@ -580,6 +642,65 @@ if ($availabilityJson === false) {
       <p>Wähle Wochentag und Stunde, um freie Lehrkraftkonten anzuzeigen.</p>
       <div class="teacher-availability-list"></div>
     </div>
+  </section>
+
+  <section class="surface plan-admin-section" id="student-timetable">
+    <h2>Individueller Schülerstundenplan</h2>
+    <p class="plan-admin-help">Wähle ein Schülerprofil. Für jede einzelne Stunde kannst du den Klassenplan übernehmen, eine eigene Stunde eintragen oder die Stunde freilassen. Änderungen gelten wöchentlich nur für dieses Profil; auch einzelne Stunden einer Doppelstunde können geändert werden.</p>
+    <p class="plan-admin-help plan-admin-warning">Individuelle Stunden erscheinen nur im Schüler- und Elternbereich, nicht im öffentlichen Klassenplan. Klassenvertretungen und Lehrkraft-Verfügbarkeit werden weiterhin anhand des Klassenplans verwaltet und nicht automatisch auf individuelle Stunden übertragen.</p>
+    <form method="get" action="plan_admin.php#student-timetable" class="plan-admin-form">
+      <div class="field">
+        <label for="plan_student">Schülerprofil</label>
+        <select id="plan_student" name="student_id" required>
+          <option value="">Bitte auswählen</option>
+          <?php foreach ($planStudents as $planStudent): ?>
+            <option value="<?= planAdminEscape((string) $planStudent['id']) ?>" <?= $selectedStudentId === (string) $planStudent['id'] ? 'selected' : '' ?>><?= planAdminEscape((string) $planStudent['display_name']) ?> · <?= planAdminEscape((string) $planStudent['class_label']) ?></option>
+          <?php endforeach; ?>
+        </select>
+      </div>
+      <div class="plan-admin-form-actions"><button class="btn" type="submit">Stundenplan anzeigen</button></div>
+    </form>
+    <?php if ($selectedPlanStudent !== null): ?>
+      <h3><?= planAdminEscape((string) $selectedPlanStudent['display_name']) ?> · <?= planAdminEscape((string) $selectedPlanStudent['class_label']) ?></h3>
+      <div class="plan-admin-table-wrap"><table class="plan-admin-table">
+        <thead><tr><th>Stunde</th><?php foreach ($weekdays as $name): ?><th><?= planAdminEscape($name) ?></th><?php endforeach; ?></tr></thead>
+        <tbody>
+        <?php for ($period = 1; $period <= 9; $period++): ?>
+          <tr><th><?= $period ?>. Stunde</th>
+          <?php foreach ($weekdays as $day => $name): ?>
+            <?php $lesson = $studentSchedule[$day][$period] ?? null; ?>
+            <td>
+              <?php if ($lesson === null): ?>–<?php elseif ($lesson['source'] === 'free'): ?>
+                Frei <small>(individuell)</small>
+              <?php else: ?>
+                <strong><?= planAdminEscape($lesson['subject']) ?></strong>
+                <?php if ($lesson['source'] === 'individual'): ?><small>(individuell)</small><?php endif; ?>
+                <?php if ($lesson['teacher'] !== ''): ?><div><?= planAdminEscape($lesson['teacher']) ?></div><?php endif; ?>
+                <?php if ($lesson['room'] !== ''): ?><div>Raum <?= planAdminEscape($lesson['room']) ?></div><?php endif; ?>
+              <?php endif; ?>
+            </td>
+          <?php endforeach; ?>
+          </tr>
+        <?php endfor; ?>
+        </tbody>
+      </table></div>
+      <form method="post" class="plan-admin-form" style="margin-top:16px;">
+        <input type="hidden" name="csrf_token" value="<?= planAdminEscape(planAdminCsrfToken()) ?>">
+        <input type="hidden" name="action" value="save_student_timetable">
+        <input type="hidden" name="student_id" value="<?= planAdminEscape($selectedStudentId) ?>">
+        <div class="plan-admin-grid">
+          <div class="field"><label for="student_day">Wochentag</label><select id="student_day" name="weekday"><?php foreach ($weekdays as $number => $name): ?><option value="<?= $number ?>"><?= planAdminEscape($name) ?></option><?php endforeach; ?></select></div>
+          <div class="field"><label for="student_period">Stunde</label><select id="student_period" name="period_number"><?php for ($period = 1; $period <= 9; $period++): ?><option value="<?= $period ?>"><?= $period ?>. Stunde</option><?php endfor; ?></select></div>
+          <div class="field"><label for="student_lesson_kind">Regelung</label><select id="student_lesson_kind" name="student_lesson_kind"><option value="individual">Eigene Stunde</option><option value="free">Frei / Stunde entfernen</option><option value="class">Klassenplan wieder übernehmen</option></select></div>
+          <div class="field"><label for="student_subject">Fach (für eigene Stunde erforderlich)</label><input id="student_subject" name="subject" maxlength="100"></div>
+          <div class="field"><label for="student_teacher">Lehrkraft (optional)</label><input id="student_teacher" name="teacher" maxlength="120"></div>
+          <div class="field"><label for="student_room">Raum (optional)</label><input id="student_room" name="room" maxlength="80"></div>
+        </div>
+        <div class="plan-admin-form-actions"><button class="btn" type="submit">Für dieses Profil speichern</button></div>
+      </form>
+    <?php elseif ($selectedStudentId !== ''): ?>
+      <p class="plan-admin-warning">Dieses Schülerprofil ist nicht verfügbar.</p>
+    <?php endif; ?>
   </section>
 
   <section class="surface plan-admin-section">

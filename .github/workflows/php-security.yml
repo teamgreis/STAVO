@@ -55,6 +55,8 @@ jobs:
         run: php tests/database_bootstrap_test.php
       - name: Check onboarding
         run: php tests/onboarding_test.php
+      - name: Check individual timetables
+        run: php tests/student_timetable_test.php
       - name: Check school country and region options
         run: php tests/school_region_test.php
       - name: Check PWA shell

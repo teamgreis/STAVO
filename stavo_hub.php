@@ -105,7 +105,6 @@ $hasHubPermission = static function (string $permission) use ($db, $hubUser): bo
     return $hubUser !== null && stavoHasPermission($db, $hubUser, $permission);
 };
 $canManageResources = $hasHubPermission('hub.resources.manage');
-$canViewResources = $hubUser === null || $hasHubPermission('hub.resources.view') || $canManageResources;
 $canCreateSupport = $hasHubPermission('requests.create');
 $canManageSupport = $hasHubPermission('requests.manage_assigned');
 $canViewAssignedSupport = $hasHubPermission('requests.view_assigned') || $canManageSupport;
@@ -126,10 +125,10 @@ $canManageRooms = $hasHubPermission('hub.rooms.manage');
 $canBookRooms = $hasHubPermission('hub.rooms.book') || $canManageRooms;
 $canViewRooms = $hasHubPermission('hub.rooms.view') || $canBookRooms;
 
-$section = (string) ($_GET['sec'] ?? 'resources');
-$allowedSections = ['resources', 'support', 'tasks', 'messages', 'files', 'rooms', 'groups'];
+$section = is_string($_GET['sec'] ?? null) ? $_GET['sec'] : '';
+$allowedSections = ['support', 'tasks', 'messages', 'files', 'rooms', 'groups'];
 if (!in_array($section, $allowedSections, true)) {
-    $section = 'resources';
+    $section = '';
 }
 $selectedRecipient = $_GET['with'] ?? $_POST['msg_to'] ?? '';
 $selectedRecipient = is_string($selectedRecipient) ? strtolower(trim($selectedRecipient)) : '';
@@ -245,6 +244,23 @@ if ($hubUser !== null && $hubUserId !== null) {
     }
 }
 
+$availableSections = [
+    'messages' => $canViewMessages,
+    'support' => $hubUser !== null && ($canCreateSupport || $canViewAssignedSupport),
+    'tasks' => $canViewTasks,
+    'files' => $canViewFiles,
+    'rooms' => $canViewRooms,
+    'groups' => $groupWorkspaceGroups !== [],
+];
+if ($section === '') {
+    foreach ($availableSections as $availableSection => $isAvailable) {
+        if ($isAvailable) {
+            $section = $availableSection;
+            break;
+        }
+    }
+}
+
 if ($hubUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
     $section = in_array($_POST['sec'] ?? '', $allowedSections, true) ? (string) $_POST['sec'] : $section;
     if (!verifyHubCsrf()) {
@@ -252,32 +268,7 @@ if ($hubUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
     } else {
         $action = (string) ($_POST['action'] ?? '');
         try {
-            if ($action === 'add_resource') {
-                if (!$canManageResources) {
-                    $errors[] = 'Keine Berechtigung zum Anlegen von Ressourcen.';
-                } else {
-                    $title = trim((string) ($_POST['res_title'] ?? ''));
-                    if ($title === '') {
-                        $errors[] = 'Bitte einen Titel für den Ressourcen-Eintrag angeben.';
-                    } else {
-                        $id = 'res_' . bin2hex(random_bytes(5));
-                        $db->prepare(
-                            "INSERT INTO `stavo_resources` (`id`, `category`, `title`, `summary`, `contact_info`, `audience`, `published`)
-                             VALUES (:id, :cat, :title, :sum, :cnt, :aud, 1)"
-                        )->execute([
-                            ':id' => $id,
-                            ':cat' => trim((string) ($_POST['res_cat'] ?? 'Hilfe & Beratung')) ?: 'Hilfe & Beratung',
-                            ':title' => $title,
-                            ':sum' => trim((string) ($_POST['res_summary'] ?? '')),
-                            ':cnt' => trim((string) ($_POST['res_contact'] ?? '')),
-                            ':aud' => in_array($_POST['res_aud'] ?? 'all', ['all', 'students', 'parents', 'staff'], true)
-                                ? (string) $_POST['res_aud'] : 'all',
-                        ]);
-                        stavoWriteAuditLog($db, $hubUser, 'resource.create', 'resource', $id, $title);
-                        $notices[] = 'Ressource gespeichert.';
-                    }
-                }
-            } elseif ($action === 'upload_file') {
+            if ($action === 'upload_file') {
                 if (!$canManageResources) {
                     $errors[] = 'Keine Berechtigung zum Bereitstellen von Dateien.';
                 } else {
@@ -664,9 +655,6 @@ if ($hubUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-$resources = $canViewResources
-    ? $db->query("SELECT * FROM `stavo_resources` WHERE `published` = 1 ORDER BY `category` ASC, `title` ASC")->fetchAll()
-    : [];
 $files = $canViewFiles
     ? $db->query(
         "SELECT `id`, `uploader_user`, `original_name`, `mime_type`, `audience`, `file_size`, `created_at`
@@ -942,7 +930,7 @@ $canManageSelectedGroup = $selectedGroupId !== ''
     <div class="surface" style="max-width:440px; margin:28px auto;">
       <h1 style="margin:0 0 6px; font-size:1.3rem; color:var(--stavo-plum);">Anmeldung für vertrauliche &amp; interne Bereiche</h1>
       <p style="margin:0 0 16px; color:var(--stavo-muted); font-size:0.92rem;">
-        Mit deinem Account kannst du Gesprächsanfragen stellen oder als Team/Lehrkraft Aufgaben, Nachrichten und Räume verwalten. Öffentliche Hilfsangebote sind auch ohne Login sichtbar.
+        Mit deinem Account kannst du je nach Berechtigung Gesprächsanfragen stellen sowie Aufgaben, Nachrichten, Dateien und Räume nutzen.
       </p>
       <form method="post">
         <input type="hidden" name="csrf_token" value="<?= mh(mCsrfToken()) ?>">
@@ -960,8 +948,8 @@ $canManageSelectedGroup = $selectedGroupId !== ''
     </div>
   <?php endif; ?>
 
+  <?php if (in_array(true, $availableSections, true)): ?>
   <nav class="hub-nav" aria-label="Hub-Module">
-    <?php if ($canViewResources): ?><a class="hub-tab <?= $section === 'resources' ? 'is-active' : '' ?>" href="?sec=resources">Ressourcen &amp; Hilfe</a><?php endif; ?>
     <?php if ($hubUser !== null && ($canCreateSupport || $canViewAssignedSupport)): ?><a class="hub-tab <?= $section === 'support' ? 'is-active' : '' ?>" href="?sec=support">Gesprächsanfragen</a><?php endif; ?>
     <?php if ($canViewTasks): ?><a class="hub-tab <?= $section === 'tasks' ? 'is-active' : '' ?>" href="?sec=tasks">Aufgaben</a><?php endif; ?>
     <?php if ($canViewMessages): ?><a class="hub-tab <?= $section === 'messages' ? 'is-active' : '' ?>" href="?sec=messages">Nachrichten</a><?php endif; ?>
@@ -969,71 +957,9 @@ $canManageSelectedGroup = $selectedGroupId !== ''
     <?php if ($canViewRooms): ?><a class="hub-tab <?= $section === 'rooms' ? 'is-active' : '' ?>" href="?sec=rooms">Räume</a><?php endif; ?>
     <?php if ($groupWorkspaceGroups !== []): ?><a class="hub-tab <?= $section === 'groups' ? 'is-active' : '' ?>" href="?sec=groups">Meine Gruppen</a><?php endif; ?>
   </nav>
+  <?php endif; ?>
 
-  <?php if ($section === 'resources'): ?>
-    <div class="<?= $canManageResources ? 'grid-2' : 'grid-1' ?>">
-      <?php if ($canManageResources): ?>
-        <div class="surface">
-          <h2 style="margin:0 0 12px; font-size:1.15rem; color:var(--stavo-plum);">Neue Ressource / Anlaufstelle</h2>
-          <form method="post">
-            <input type="hidden" name="csrf_token" value="<?= mh(mCsrfToken()) ?>">
-            <input type="hidden" name="sec" value="resources">
-            <input type="hidden" name="action" value="add_resource">
-            <div class="h-field">
-              <label for="res_cat">Kategorie</label>
-              <input id="res_cat" name="res_cat" type="text" value="Hilfe &amp; Beratung">
-            </div>
-            <div class="h-field">
-              <label for="res_title">Titel *</label>
-              <input id="res_title" name="res_title" type="text" required>
-            </div>
-            <div class="h-field">
-              <label for="res_contact">Kontakt / Ort / Hinweis</label>
-              <input id="res_contact" name="res_contact" type="text">
-            </div>
-            <div class="h-field">
-              <label for="res_aud">Zielgruppe</label>
-              <select id="res_aud" name="res_aud">
-                <option value="all">Alle</option>
-                <option value="students">Schüler*innen</option>
-                <option value="parents">Eltern</option>
-                <option value="staff">Team &amp; Lehrkräfte</option>
-              </select>
-            </div>
-            <div class="h-field">
-              <label for="res_summary">Beschreibung</label>
-              <textarea id="res_summary" name="res_summary" rows="3"></textarea>
-            </div>
-            <button class="btn" style="background:var(--stavo-wine); color:#fff;" type="submit">Ressource speichern</button>
-          </form>
-        </div>
-      <?php endif; ?>
-
-      <div class="surface">
-        <h2 style="margin:0 0 12px; font-size:1.15rem; color:var(--stavo-plum);">Ressourcen- &amp; Hilfeverzeichnis</h2>
-        <?php if (empty($resources)): ?>
-          <p style="margin:0; color:var(--stavo-muted);">Noch keine Ressourcen veröffentlicht.</p>
-        <?php else: ?>
-          <?php foreach ($resources as $r): ?>
-            <article class="event-card">
-              <div class="event-top">
-                <span class="tag"><?= mh((string) $r['category']) ?></span>
-                <small style="color:var(--stavo-muted);"><?= mh((string) $r['audience']) ?></small>
-              </div>
-              <h3 style="margin:0 0 4px; font-size:1.05rem;"><?= mh((string) $r['title']) ?></h3>
-              <?php if ((string) $r['contact_info'] !== ''): ?>
-                <div style="font-size:0.86rem; color:var(--stavo-wine); margin-bottom:4px;"><?= mh((string) $r['contact_info']) ?></div>
-              <?php endif; ?>
-              <?php if ((string) $r['summary'] !== ''): ?>
-                <p style="margin:0; font-size:0.92rem;"><?= nl2br(mh((string) $r['summary'])) ?></p>
-              <?php endif; ?>
-            </article>
-          <?php endforeach; ?>
-        <?php endif; ?>
-      </div>
-    </div>
-
-  <?php elseif ($section === 'support' && $hubUser !== null && ($canCreateSupport || $canViewAssignedSupport)): ?>
+  <?php if ($section === 'support' && $hubUser !== null && ($canCreateSupport || $canViewAssignedSupport)): ?>
     <div class="<?= $canCreateSupport ? 'grid-2' : 'grid-1' ?>">
       <?php if ($canCreateSupport): ?>
       <div class="surface">
@@ -1544,7 +1470,7 @@ $canManageSelectedGroup = $selectedGroupId !== ''
         <?php endforeach; ?>
       <?php endif; ?>
     </div>
-  <?php else: ?>
+  <?php elseif ($hubUser !== null): ?>
     <div class="surface" role="status">Für diesen Bereich hast du keine Berechtigung oder die Gruppe ist nicht verfügbar.</div>
   <?php endif; ?>
 </main>

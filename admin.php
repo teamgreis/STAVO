@@ -392,6 +392,7 @@ if (
             'room_bookings' => "SELECT * FROM `stavo_room_bookings`",
             'period_times' => "SELECT * FROM `stavo_period_times`",
             'timetable_entries' => "SELECT * FROM `stavo_timetable_entries`",
+            'student_timetable_overrides' => "SELECT * FROM `stavo_student_timetable_overrides`",
             'substitutions' => "SELECT * FROM `stavo_substitutions`",
             'teacher_absences' => "SELECT * FROM `stavo_teacher_absences`",
             'accounts' => "SELECT `id`, `username`, `role`, `active`, `created_at` FROM `stavo_users`",
@@ -1353,6 +1354,7 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                             'stavo_room_bookings',
                             'stavo_rooms',
                             'stavo_slides',
+                            'stavo_student_timetable_overrides',
                             'stavo_students',
                             'stavo_substitutions',
                             'stavo_support_requests',
@@ -2089,7 +2091,7 @@ $cbForm = $disambiguationPrompt['form_data'] ?? [
       <div class="surface" style="margin-top:18px;">
         <h2 style="margin:0 0 8px; font-size:1.15rem; color:var(--stavo-plum);">Weitere Arbeitsbereiche (Version v<?= h($savedAppVersion) ?>)</h2>
         <p style="margin:0 0 12px; color:var(--stavo-muted); font-size:0.92rem;">
-          Nachrichten und Dateien erreichst du direkt unter <strong>Kommunikation</strong>; Aufgaben, Ressourcen, Räume und vertrauliche Gesprächsanfragen liegen unter <strong>Kommunikation &amp; Hilfe</strong>.
+          Nachrichten und Dateien erreichst du direkt unter <strong>Kommunikation</strong>; Aufgaben, Räume und vertrauliche Gesprächsanfragen liegen unter <strong>Kommunikation &amp; Hilfe</strong>.
         </p>
         <div style="display:flex; gap:10px; flex-wrap:wrap;">
           <a class="btn" style="background:var(--stavo-wine); color:#fff;" href="stavo_hub.php?sec=messages">Nachrichten öffnen</a>

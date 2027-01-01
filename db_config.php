@@ -5,7 +5,7 @@ const STAVO_DATA_DIR = __DIR__ . '/data';
 const STAVO_CONFIG_FILE = STAVO_DATA_DIR . '/config.php';
 const STAVO_LEGACY_CONTENT_FILE = STAVO_DATA_DIR . '/content.json';
 const STAVO_DB_CONNECT_TIMEOUT_SECONDS = 5;
-const STAVO_LATEST_SCHEMA_VERSION = 34;
+const STAVO_LATEST_SCHEMA_VERSION = 35;
 const STAVO_APP_VERSION = '6.1.9';
 const STAVO_ONBOARDING_VERSION = '1.1';
 
@@ -3252,6 +3252,25 @@ function runStavoMigrations(PDO $db): void
         }
         stavoSetSchemaVersion($db, 34);
         $current = 34;
+    }
+
+    if ($current < 35) {
+        $db->exec(
+            "CREATE TABLE IF NOT EXISTS `stavo_student_timetable_overrides` (
+              `student_id` VARCHAR(40) NOT NULL,
+              `weekday` TINYINT UNSIGNED NOT NULL,
+              `period_number` TINYINT UNSIGNED NOT NULL,
+              `kind` VARCHAR(16) NOT NULL,
+              `subject` VARCHAR(100) NOT NULL DEFAULT '',
+              `teacher` VARCHAR(120) NOT NULL DEFAULT '',
+              `room` VARCHAR(80) NOT NULL DEFAULT '',
+              PRIMARY KEY (`student_id`, `weekday`, `period_number`),
+              CONSTRAINT `fk_student_timetable_student` FOREIGN KEY (`student_id`)
+                REFERENCES `stavo_students` (`id`) ON DELETE CASCADE
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+        stavoSetSchemaVersion($db, 35);
+        $current = 35;
     }
 
     stavoSyncAppVersion($db, STAVO_APP_VERSION);
